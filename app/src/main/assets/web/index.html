@@ -17,7 +17,33 @@
         input, button { padding: 10px; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: white; font-size: 1rem; }
         button { background: #0284c7; cursor: pointer; font-weight: bold; }
         button:hover { background: #0369a1; }
-        .setting-row { display: flex; justify-content: space-between; align-items: center; margin: 12px 0; padding-bottom: 10px; border-bottom: 1px solid #334155; }
+        .setting-row { display: flex; justify-content: space-between; align-items: center; margin: 12px 0; padding-bottom: 10px; border-bottom: 1px solid #334155; flex-wrap: wrap; gap: 10px; }
+        .setting-row:last-child { border-bottom: none; margin-bottom: 0; padding-bottom: 0; }
+        .setting-info { display: flex; flex-direction: column; }
+        .setting-title { font-weight: 600; font-size: 1rem; color: #f8fafc; }
+        .setting-desc { font-size: 0.85rem; color: #94a3b8; margin-top: 2px; }
+        .setting-btn {
+            padding: 8px 16px;
+            border-radius: 20px;
+            border: 1px solid #475569;
+            background: #334155;
+            color: #ffffff;
+            cursor: pointer;
+            font-weight: 600;
+            font-size: 0.85rem;
+            min-width: 140px;
+            text-align: center;
+            transition: all 0.2s ease;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            user-select: none;
+        }
+        .setting-btn:hover { opacity: 0.9; transform: translateY(-1px); }
+        .setting-btn.btn-active { background: #10b981; border-color: #10b981; color: white; }
+        .setting-btn.btn-inactive { background: #334155; border-color: #475569; color: #cbd5e1; }
+        .setting-btn.btn-danger { background: #ef4444; border-color: #ef4444; color: white; }
+        .setting-btn.btn-primary { background: #0284c7; border-color: #38bdf8; color: white; }
     </style>
 </head>
 <body>
@@ -59,7 +85,7 @@
     </div>
 
     <div class="section">
-        <h3>Linux Processing UI Launcher</h3>
+        <h3>🚀 Linux Processing UI Launcher</h3>
         <p style="font-size:0.9rem; color:#94a3b8;">Enter the web URL of your Linux / Termux processing server (e.g. Flask, Streamlit, Gradio, Node.js):</p>
         <div style="display: flex; gap: 10px; margin-top: 10px; flex-wrap: wrap;">
             <input type="text" id="procUrl" aria-label="Processing Server URL" placeholder="http://192.168.1.100:5000/ or http://127.0.0.1:5000/" style="flex: 1; min-width: 220px;">
@@ -83,73 +109,127 @@
     </div>
 
     <div class="section">
-        <h3>System Settings</h3>
+        <h3>⚙️ System Settings</h3>
+
         <div class="setting-row">
-            <span>Privacy Control Center</span>
-            <button id="privacyStatusBtn" onclick="window.location.href='/privacy';" style="background:#ef4444;">
+            <div class="setting-info">
+                <span class="setting-title">Privacy Control Center</span>
+                <span class="setting-desc">Network access mode & security rules</span>
+            </div>
+            <button id="privacyStatusBtn" class="setting-btn btn-danger" onclick="window.location.href='/privacy';">
                 Privacy: LOCKED
             </button>
         </div>
+
         <div class="setting-row">
-            <span>Flashlight / Torch</span>
-            <button id="torchBtn" onclick="
-                fetch('/api/flashlight/toggle', {method: 'POST', headers: {'X-CommandHub-Client': 'web'}})
-                .then(r => r.json())
-                .then(d => {
-                    const btn = document.getElementById('torchBtn');
-                    btn.innerText = d.enabled ? 'Torch: ON' : 'Torch: OFF';
-                    btn.style.background = d.enabled ? '#34C759' : '#0284c7';
-                });
-            ">Loading...</button>
+            <div class="setting-info">
+                <span class="setting-title">Flashlight / Torch</span>
+                <span class="setting-desc">Device camera LED toggle</span>
+            </div>
+            <button id="torchBtn" class="setting-btn btn-inactive" onclick="toggleTorch()">
+                Loading...
+            </button>
         </div>
+
         <div class="setting-row">
-            <span>Keep Screen Awake</span>
-            <button id="screenBtn" onclick="
-                fetch('/api/settings/screen-on/toggle', {method: 'POST', headers: {'X-CommandHub-Client': 'web'}})
-                .then(r => r.json())
-                .then(d => {
-                    const btn = document.getElementById('screenBtn');
-                    btn.innerText = d.enabled ? 'Screen: AWAKE' : 'Screen: NORMAL';
-                    btn.style.background = d.enabled ? '#34C759' : '#0284c7';
-                });
-            ">Loading...</button>
+            <div class="setting-info">
+                <span class="setting-title">Keep Screen Awake</span>
+                <span class="setting-desc">Prevent device screen from sleeping</span>
+            </div>
+            <button id="screenBtn" class="setting-btn btn-inactive" onclick="toggleScreen()">
+                Loading...
+            </button>
         </div>
+
         <div class="setting-row">
-            <span>High-Speed Sensors</span>
-            <button id="sensorBtn" onclick="
-                fetch('/api/settings/sensors-speed/toggle', {method: 'POST', headers: {'X-CommandHub-Client': 'web'}})
-                .then(r => r.json())
-                .then(d => {
-                    const btn = document.getElementById('sensorBtn');
-                    btn.innerText = d.fastest ? 'Mode: FASTEST (100Hz)' : 'Mode: UI (Power Saver)';
-                    btn.style.background = d.fastest ? '#34C759' : '#0284c7';
-                });
-            ">Loading...</button>
+            <div class="setting-info">
+                <span class="setting-title">High-Speed Sensors</span>
+                <span class="setting-desc">IMU polling rate (100Hz vs UI Power Saver)</span>
+            </div>
+            <button id="sensorBtn" class="setting-btn btn-inactive" onclick="toggleSensors()">
+                Loading...
+            </button>
         </div>
+
         <div class="setting-row">
-            <span>mDNS Domain Publication</span>
-            <button onclick="
-                fetch('/api/settings/publish-domain', {method: 'POST', headers: {'X-CommandHub-Client': 'web'}})
-                .then(() => alert('Domain broadcast refreshed'));
-            ">Publish Domain</button>
+            <div class="setting-info">
+                <span class="setting-title">mDNS Domain Publication</span>
+                <span class="setting-desc">Refresh local network broadcast</span>
+            </div>
+            <button class="setting-btn btn-primary" onclick="publishDomain()">
+                Publish Domain
+            </button>
         </div>
     </div>
 
     <script>
+        function updatePrivacyBtn(accessMode) {
+            const btn = document.getElementById('privacyStatusBtn');
+            if (!btn) return;
+            btn.innerText = 'Mode: ' + accessMode;
+            if (accessMode === 'OFFLINE') {
+                btn.className = 'setting-btn btn-danger';
+            } else if (accessMode === 'LOCAL_ONLY') {
+                btn.className = 'setting-btn btn-primary';
+            } else {
+                btn.className = 'setting-btn btn-active';
+            }
+        }
+
+        function updateTorchBtn(enabled) {
+            const btn = document.getElementById('torchBtn');
+            if (!btn) return;
+            btn.innerText = enabled ? 'Torch: ON' : 'Torch: OFF';
+            btn.className = 'setting-btn ' + (enabled ? 'btn-active' : 'btn-inactive');
+        }
+
+        function updateScreenBtn(enabled) {
+            const btn = document.getElementById('screenBtn');
+            if (!btn) return;
+            btn.innerText = enabled ? 'Screen: AWAKE' : 'Screen: NORMAL';
+            btn.className = 'setting-btn ' + (enabled ? 'btn-active' : 'btn-inactive');
+        }
+
+        function updateSensorBtn(fastest) {
+            const btn = document.getElementById('sensorBtn');
+            if (!btn) return;
+            btn.innerText = fastest ? 'Mode: FASTEST (100Hz)' : 'Mode: UI (Power)';
+            btn.className = 'setting-btn ' + (fastest ? 'btn-active' : 'btn-inactive');
+        }
+
+        function toggleTorch() {
+            fetch('/api/flashlight/toggle', {method: 'POST', headers: {'X-CommandHub-Client': 'web'}})
+                .then(r => r.json())
+                .then(d => updateTorchBtn(d.enabled))
+                .catch(() => {});
+        }
+
+        function toggleScreen() {
+            fetch('/api/settings/screen-on/toggle', {method: 'POST', headers: {'X-CommandHub-Client': 'web'}})
+                .then(r => r.json())
+                .then(d => updateScreenBtn(d.enabled))
+                .catch(() => {});
+        }
+
+        function toggleSensors() {
+            fetch('/api/settings/sensors-speed/toggle', {method: 'POST', headers: {'X-CommandHub-Client': 'web'}})
+                .then(r => r.json())
+                .then(d => updateSensorBtn(d.fastest))
+                .catch(() => {});
+        }
+
+        function publishDomain() {
+            fetch('/api/settings/publish-domain', {method: 'POST', headers: {'X-CommandHub-Client': 'web'}})
+                .then(() => alert('Domain broadcast refreshed'))
+                .catch(() => alert('Failed to refresh domain'));
+        }
+
         function loadSettings() {
             document.getElementById('urlText').innerText = window.location.href;
 
             fetch('/api/privacy/state')
                 .then(r => r.json())
-                .then(d => {
-                    const privacyBtn = document.getElementById('privacyStatusBtn');
-                    if (privacyBtn) {
-                        privacyBtn.innerText = 'Mode: ' + d.accessMode;
-                        if (d.accessMode === 'OFFLINE') privacyBtn.style.background = '#ef4444';
-                        else if (d.accessMode === 'LOCAL_ONLY') privacyBtn.style.background = '#0284c7';
-                        else privacyBtn.style.background = '#10b981';
-                    }
-                })
+                .then(d => updatePrivacyBtn(d.accessMode))
                 .catch(() => {});
 
             fetch('/api/settings/state')
@@ -161,27 +241,15 @@
                     if (d.processingUrl) {
                         document.getElementById('procUrl').value = d.processingUrl;
                     }
-                    const screenBtn = document.getElementById('screenBtn');
-                    if (screenBtn) {
-                        screenBtn.innerText = d.screenOn ? 'Screen: AWAKE' : 'Screen: NORMAL';
-                        screenBtn.style.background = d.screenOn ? '#34C759' : '#0284c7';
-                    }
-                    const sensorBtn = document.getElementById('sensorBtn');
-                    if (sensorBtn) {
-                        sensorBtn.innerText = d.sensorFastest ? 'Mode: FASTEST (100Hz)' : 'Mode: UI (Power Saver)';
-                        sensorBtn.style.background = d.sensorFastest ? '#34C759' : '#0284c7';
-                    }
-                });
+                    updateScreenBtn(d.screenOn);
+                    updateSensorBtn(d.sensorFastest);
+                })
+                .catch(() => {});
 
             fetch('/api/flashlight')
                 .then(r => r.json())
-                .then(d => {
-                    const torchBtn = document.getElementById('torchBtn');
-                    if (torchBtn) {
-                        torchBtn.innerText = d.enabled ? 'Torch: ON' : 'Torch: OFF';
-                        torchBtn.style.background = d.enabled ? '#34C759' : '#0284c7';
-                    }
-                });
+                .then(d => updateTorchBtn(d.enabled))
+                .catch(() => {});
         }
         window.onload = loadSettings;
     </script>
