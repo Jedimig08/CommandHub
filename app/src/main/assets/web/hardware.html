@@ -2,27 +2,99 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>Hardware Telemetry</title>
+    <title>Hardware & Power Telemetry - CommandHub</title>
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <style>
-        body { font-family: 'Courier New', monospace; background: #000; color: #0f0; padding: 40px; }
-        .card { border: 1px solid #333; padding: 20px; margin-bottom: 10px; border-radius: 8px; background: #111; }
-        .val { color: #fff; font-weight: bold; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 20px; }
+        .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; flex-wrap: wrap; gap: 10px; }
+        h1 { color: #38bdf8; font-size: 1.8rem; margin: 0; }
+        p { color: #94a3b8; margin: 4px 0 0 0; }
+        .nav-link { color: #38bdf8; text-decoration: none; font-weight: bold; font-size: 0.95rem; border: 1px solid #38bdf8; padding: 6px 14px; border-radius: 20px; transition: 0.2s; }
+        .nav-link:hover { background: rgba(56,189,248,0.1); }
+        .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 15px; margin-top: 20px; }
+        .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 20px; position: relative; }
+        .card-title { font-weight: 600; font-size: 1.1rem; color: #38bdf8; margin-bottom: 15px; display: flex; align-items: center; justify-content: space-between; }
+        .metric-row { display: flex; justify-content: space-between; align-items: center; margin: 10px 0; padding-bottom: 8px; border-bottom: 1px solid #334155; }
+        .metric-row:last-child { border-bottom: none; margin-bottom: 0; padding-bottom: 0; }
+        .label { color: #94a3b8; font-size: 0.9rem; }
+        .value { font-weight: bold; color: #f8fafc; font-size: 1rem; font-family: monospace; }
+        .badge { font-size: 0.75rem; padding: 4px 10px; border-radius: 12px; font-weight: bold; display: inline-block; }
+        .badge-green { background: rgba(16, 185, 129, 0.2); color: #10b981; border: 1px solid #10b981; }
+        .badge-yellow { background: rgba(245, 158, 11, 0.2); color: #f59e0b; border: 1px solid #f59e0b; }
+        .badge-red { background: rgba(239, 68, 68, 0.2); color: #ef4444; border: 1px solid #ef4444; }
+        .progress-bg { background: #0f172a; border-radius: 6px; height: 10px; width: 100%; overflow: hidden; margin-top: 6px; border: 1px solid #334155; }
+        .progress-bar { height: 100%; background: #0284c7; width: 0%; transition: width 0.3s ease; }
+        .progress-bar.green { background: #10b981; }
+        .progress-bar.yellow { background: #f59e0b; }
+        .progress-bar.red { background: #ef4444; }
     </style>
     <script>
         async function fetchTelemetry() {
             try {
                 const res = await fetch('/api/hardware');
+                if (!res.ok) return;
                 const data = await res.json();
-                document.getElementById('level').innerText = data.batteryLevelPct + '%';
-                document.getElementById('temp').innerText = data.batteryTempCelsius + ' °C';
-                document.getElementById('voltage').innerText = data.batteryVoltageV + ' V';
-                document.getElementById('current').innerText = data.currentNowMa + ' mA';
-                document.getElementById('power').innerText = data.powerWatts.toFixed(3) + ' W';
-                document.getElementById('charging').innerText = data.chargingSource + (data.isCharging ? ' (Charging)' : '');
-                document.getElementById('thermal').innerText = data.thermalStatus;
-                document.getElementById('cpu').innerText = data.cpuUsagePct.toFixed(1) + ' %';
-                document.getElementById('ram').innerText = data.ramUsedMb + ' MB / ' + data.ramTotalMb + ' MB';
+
+                // Battery Level & Progress
+                const levelPct = Math.min(100, Math.max(0, data.batteryLevelPct || 0));
+                document.getElementById('levelText').innerText = levelPct + '%';
+                const battBar = document.getElementById('levelBar');
+                battBar.style.width = levelPct + '%';
+                if (data.isCharging) {
+                    battBar.className = 'progress-bar green';
+                } else if (levelPct <= 20) {
+                    battBar.className = 'progress-bar red';
+                } else if (levelPct <= 40) {
+                    battBar.className = 'progress-bar yellow';
+                } else {
+                    battBar.className = 'progress-bar green';
+                }
+
+                // Charging Status
+                const charBadge = document.getElementById('chargingBadge');
+                if (data.isCharging) {
+                    charBadge.innerText = 'Charging';
+                    charBadge.className = 'badge badge-green';
+                } else {
+                    charBadge.innerText = 'Discharging';
+                    charBadge.className = 'badge badge-yellow';
+                }
+
+                // Power & Electrical
+                document.getElementById('voltage').innerText = (data.batteryVoltageV || 0).toFixed(2) + ' V';
+                const currentMa = data.currentNowMa || 0;
+                document.getElementById('current').innerText = (currentMa >= 0 ? '+' : '') + currentMa.toFixed(1) + ' mA';
+                document.getElementById('power').innerText = (data.powerWatts || 0).toFixed(3) + ' W';
+
+                // Temperature & Thermal
+                const tempC = data.batteryTempCelsius || 0;
+                document.getElementById('temp').innerText = tempC.toFixed(1) + ' °C';
+                const thermalBadge = document.getElementById('thermalBadge');
+                thermalBadge.innerText = data.thermalStatus || 'Normal';
+                if (data.isOverheating || tempC > 42) {
+                    thermalBadge.className = 'badge badge-red';
+                } else if (tempC > 38 || (data.thermalStatus && data.thermalStatus !== 'Normal')) {
+                    thermalBadge.className = 'badge badge-yellow';
+                } else {
+                    thermalBadge.className = 'badge badge-green';
+                }
+
+                // CPU Usage
+                const cpuPct = Math.min(100, Math.max(0, data.cpuUsagePct || 0));
+                document.getElementById('cpuText').innerText = cpuPct.toFixed(1) + '%';
+                const cpuBar = document.getElementById('cpuBar');
+                cpuBar.style.width = cpuPct + '%';
+                cpuBar.className = 'progress-bar ' + (cpuPct > 80 ? 'red' : cpuPct > 50 ? 'yellow' : 'green');
+
+                // System RAM Usage
+                const ramUsed = data.ramUsedMb || 0;
+                const ramTotal = data.ramTotalMb || 1;
+                const ramPct = Math.min(100, Math.round((ramUsed / ramTotal) * 100));
+                document.getElementById('ramText').innerText = ramUsed + ' MB / ' + ramTotal + ' MB (' + ramPct + '%)';
+                const ramBar = document.getElementById('ramBar');
+                ramBar.style.width = ramPct + '%';
+                ramBar.className = 'progress-bar ' + (ramPct > 85 ? 'red' : ramPct > 70 ? 'yellow' : 'green');
+
             } catch (e) {
                 console.error(e);
             }
@@ -32,18 +104,83 @@
     </script>
 </head>
 <body>
-    <h1>Device Hardware & Power Telemetry</h1>
-    <div class="card">
-        <p>Battery Level: <span id="level" class="val">Loading...</span></p>
-        <p>Charging State: <span id="charging" class="val">Loading...</span></p>
-        <p>Battery Temperature: <span id="temp" class="val">Loading...</span></p>
-        <p>Voltage: <span id="voltage" class="val">Loading...</span></p>
-        <p>Current Draw: <span id="current" class="val">Loading...</span></p>
-        <p>Power Consumption: <span id="power" class="val">Loading...</span></p>
-        <p>Thermal Status: <span id="thermal" class="val">Loading...</span></p>
-        <p>CPU Usage: <span id="cpu" class="val">Loading...</span></p>
-        <p>RAM Usage: <span id="ram" class="val">Loading...</span></p>
+    <div class="header">
+        <div>
+            <h1>Hardware & Power Telemetry</h1>
+            <p>Real-time device power, thermals, CPU & System Memory</p>
+        </div>
+        <!--suppress HtmlUnknownTarget -->
+        <a href="/" class="nav-link">&larr; Main Dashboard</a>
     </div>
-    <br><a href="/" style="color: #007AFF; text-decoration: none;">&larr; Back to Hub</a>
+
+    <div class="grid">
+        <!-- Card 1: Battery & Charging -->
+        <div class="card">
+            <div class="card-title">
+                <span>🔋 Battery & Charging</span>
+                <span id="chargingBadge" class="badge badge-yellow">Discharging</span>
+            </div>
+            <div class="metric-row">
+                <span class="label">Battery Level</span>
+                <span id="levelText" class="value">--%</span>
+            </div>
+            <div class="progress-bg">
+                <div id="levelBar" class="progress-bar green"></div>
+            </div>
+        </div>
+
+        <!-- Card 2: Electrical Power Metrics -->
+        <div class="card">
+            <div class="card-title">
+                <span>⚡ Power & Draw</span>
+            </div>
+            <div class="metric-row">
+                <span class="label">Voltage</span>
+                <span id="voltage" class="value">-- V</span>
+            </div>
+            <div class="metric-row">
+                <span class="label">Current Draw</span>
+                <span id="current" class="value">-- mA</span>
+            </div>
+            <div class="metric-row">
+                <span class="label">Power Consumption</span>
+                <span id="power" class="value">-- W</span>
+            </div>
+        </div>
+
+        <!-- Card 3: Thermals & Temperature -->
+        <div class="card">
+            <div class="card-title">
+                <span>🌡️ Thermals & Health</span>
+                <span id="thermalBadge" class="badge badge-green">Normal</span>
+            </div>
+            <div class="metric-row">
+                <span class="label">Battery Temperature</span>
+                <span id="temp" class="value">-- °C</span>
+            </div>
+        </div>
+
+        <!-- Card 4: System Performance -->
+        <div class="card">
+            <div class="card-title">
+                <span>💻 System Compute & RAM</span>
+            </div>
+            <div class="metric-row">
+                <span class="label">CPU Load</span>
+                <span id="cpuText" class="value">--%</span>
+            </div>
+            <div class="progress-bg" style="margin-bottom:12px;">
+                <div id="cpuBar" class="progress-bar green"></div>
+            </div>
+
+            <div class="metric-row">
+                <span class="label">System RAM</span>
+                <span id="ramText" class="value">-- / -- MB</span>
+            </div>
+            <div class="progress-bg">
+                <div id="ramBar" class="progress-bar green"></div>
+            </div>
+        </div>
+    </div>
 </body>
 </html>

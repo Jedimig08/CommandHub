@@ -1,5 +1,6 @@
 package com.commandhub.viewmodel
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -15,10 +16,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlin.math.abs
-import kotlin.time.Duration.Companion.milliseconds
 
 @Serializable
 data class HardwareTelemetry(
@@ -41,14 +42,22 @@ class HardwareManager(private val context: Context) {
     private val _telemetryFlow = MutableStateFlow(HardwareTelemetry())
     val telemetryFlow: StateFlow<HardwareTelemetry> = _telemetryFlow.asStateFlow()
 
-    private val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+    private val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager?
     private val batteryManager = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager?
+    private val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager?
+
+    private var loopJob: Job? = null
 
     init {
-        scope.launch {
-            while (true) {
+        start()
+    }
+
+    fun start() {
+        if (loopJob?.isActive == true) return
+        loopJob = scope.launch {
+            while (isActive) {
                 updateTelemetry()
-                delay(1000L.milliseconds)
+                delay(1000)
             }
         }
     }
@@ -63,7 +72,7 @@ class HardwareManager(private val context: Context) {
             var tempCelsius = 0f
             var voltageV = 0f
             var isCharging = false
-            var chargingSource = "Unknown"
+            var chargingSource = "Discharging"
 
             batteryStatus?.let { intent ->
                 val rawLevel = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
@@ -93,14 +102,18 @@ class HardwareManager(private val context: Context) {
             // Current & Power (microamps -> milliamps -> watts)
             var currentNowMa = 0f
             if (batteryManager != null) {
-                val currentUa = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW).toFloat()
-                // BATTERY_PROPERTY_CURRENT_NOW returns microamps. Some devices return negative for discharge.
-                currentNowMa = currentUa / 1000f
+                var rawCurrent = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+                if (rawCurrent == Int.MIN_VALUE || abs(rawCurrent) > 10_000_000) {
+                    rawCurrent = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE)
+                }
+                if (rawCurrent != Int.MIN_VALUE && abs(rawCurrent) < 10_000_000) {
+                    currentNowMa = if (abs(rawCurrent) > 10_000) rawCurrent / 1000f else rawCurrent.toFloat()
+                }
             }
             val powerWatts = (voltageV * abs(currentNowMa)) / 1000f
 
-            // Thermal Status (API 29+)
-            val thermalStatusStr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // Thermal Status
+            val thermalStatusStr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && powerManager != null) {
                 when (powerManager.currentThermalStatus) {
                     PowerManager.THERMAL_STATUS_NONE -> "Normal"
                     PowerManager.THERMAL_STATUS_LIGHT -> "Light"
@@ -115,15 +128,21 @@ class HardwareManager(private val context: Context) {
                 if (tempCelsius > 42f) "Warm" else "Normal"
             }
 
-            // RAM Usage
-            val runtime = Runtime.getRuntime()
-            val totalMemoryBytes = runtime.totalMemory()
-            val freeMemoryBytes = runtime.freeMemory()
-            val usedMemoryBytes = totalMemoryBytes - freeMemoryBytes
-            val ramTotalMb = runtime.maxMemory() / (1024 * 1024)
-            val ramUsedMb = usedMemoryBytes / (1024 * 1024)
+            // RAM Usage (System Total & Available)
+            val ramTotalMb: Long
+            val ramUsedMb: Long
+            if (activityManager != null) {
+                val memoryInfo = ActivityManager.MemoryInfo()
+                activityManager.getMemoryInfo(memoryInfo)
+                ramTotalMb = memoryInfo.totalMem / (1024 * 1024)
+                ramUsedMb = (memoryInfo.totalMem - memoryInfo.availMem) / (1024 * 1024)
+            } else {
+                val runtime = Runtime.getRuntime()
+                ramTotalMb = runtime.maxMemory() / (1024 * 1024)
+                ramUsedMb = (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024)
+            }
 
-            // CPU Usage calculation from /proc/stat
+            // CPU Usage
             val cpuUsage = readCpuUsage()
 
             val isOverheating = tempCelsius >= 42.0f || thermalStatusStr in listOf("Moderate", "Severe", "Critical", "Emergency", "Shutdown")
@@ -179,6 +198,7 @@ class HardwareManager(private val context: Context) {
     }
 
     fun stop() {
-        // Coroutine scope job can be cancelled if needed
+        loopJob?.cancel()
+        loopJob = null
     }
 }
