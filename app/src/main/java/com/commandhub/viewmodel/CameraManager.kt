@@ -82,7 +82,7 @@ data class CameraInfo(
 class CameraManager(private val context: Context) {
 
     companion object {
-        const val MAX_VIEWERS = 5
+        const val MAX_VIEWERS = 10
     }
 
     private var cameraProvider: ProcessCameraProvider? = null

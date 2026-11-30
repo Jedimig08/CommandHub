@@ -20,6 +20,7 @@ import io.ktor.websocket.close
 import io.ktor.websocket.Frame
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.withTimeout
 
 private val MJPEG_PREFIX = "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ".toByteArray(Charsets.UTF_8)
 private val MJPEG_HEADER_END = "\r\n\r\n".toByteArray(Charsets.UTF_8)
@@ -29,12 +30,14 @@ private suspend fun ByteWriteChannel.streamCamera(flow: Flow<ByteArray>, boundar
     val prefix = if (boundary == "frame") MJPEG_PREFIX else "--$boundary\r\nContent-Type: image/jpeg\r\nContent-Length: ".toByteArray(Charsets.UTF_8)
     try {
         flow.conflate().collect { jpegBytes ->
-            writeFully(prefix)
-            writeStringUtf8(jpegBytes.size.toString())
-            writeFully(MJPEG_HEADER_END)
-            writeFully(jpegBytes)
-            writeFully(MJPEG_FRAME_END)
-            flush()
+            withTimeout(5000L) {
+                writeFully(prefix)
+                writeStringUtf8(jpegBytes.size.toString())
+                writeFully(MJPEG_HEADER_END)
+                writeFully(jpegBytes)
+                writeFully(MJPEG_FRAME_END)
+                flush()
+            }
         }
     } catch (_: Exception) {
         // Client disconnected
@@ -159,7 +162,7 @@ fun Route.configureCameraRoutes(
             }
 
             flow.conflate().collect { nalBytes ->
-                send(Frame.Binary(fin = true, data = nalBytes))
+                withTimeout(5000L) { send(Frame.Binary(fin = true, data = nalBytes)) }
             }
         } catch (_: Exception) {
             // Disconnected
@@ -186,7 +189,7 @@ fun Route.configureCameraRoutes(
         val flow = cameraManager.getFlow(cameraId, width, height, fpsParam, qualityParam, grayscaleParam)
         try {
             flow.conflate().collect { jpegBytes ->
-                send(Frame.Binary(fin = true, data = jpegBytes))
+                withTimeout(5000L) { send(Frame.Binary(fin = true, data = jpegBytes)) }
             }
         } catch (_: Exception) {
             // Disconnected
