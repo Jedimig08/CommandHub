@@ -42,7 +42,8 @@ import androidx.camera.core.Camera
 import kotlinx.serialization.Serializable
 import java.util.Arrays
 import java.util.concurrent.atomic.AtomicReference
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 @Serializable
 data class CameraStats(
@@ -83,6 +84,7 @@ class CameraManager(private val context: Context) {
 
     companion object {
         const val MAX_VIEWERS = 10
+        const val VIEWER_IDLE_TIMEOUT_MS = 10_000L
     }
 
     private var cameraProvider: ProcessCameraProvider? = null
@@ -114,18 +116,38 @@ class CameraManager(private val context: Context) {
     private var bytesInLastWindow = 0L
     private var currentCalculatedFps = 0f
     private var currentCalculatedBitrate = 0L
-    private val viewerCount = AtomicInteger(0)
+    private val viewers = ConcurrentHashMap<Long, Long>()
+    private val nextViewerId = AtomicLong(0L)
+    private val viewerCleanupHandler = Handler(Looper.getMainLooper())
 
-    fun tryAcquireViewer(): Boolean {
-        while (true) {
-            val current = viewerCount.get()
-            if (current >= MAX_VIEWERS) return false
-            if (viewerCount.compareAndSet(current, current + 1)) return true
-        }
+    init {
+        viewerCleanupHandler.postDelayed(object : Runnable {
+            override fun run() {
+                purgeStaleViewers()
+                viewerCleanupHandler.postDelayed(this, 5000L)
+            }
+        }, 5000L)
     }
 
-    fun releaseViewer() {
-        viewerCount.updateAndGet { count -> if (count > 0) count - 1 else 0 }
+    fun purgeStaleViewers() {
+        val cutoff = SystemClock.elapsedRealtime() - VIEWER_IDLE_TIMEOUT_MS
+        viewers.entries.removeAll { entry -> entry.value < cutoff }
+    }
+
+    fun acquireViewer(): Long? {
+        purgeStaleViewers()
+        if (viewers.size >= MAX_VIEWERS) return null
+        val id = nextViewerId.incrementAndGet()
+        viewers[id] = SystemClock.elapsedRealtime()
+        return id
+    }
+
+    fun touchViewer(id: Long) {
+        viewers[id] = SystemClock.elapsedRealtime()
+    }
+
+    fun releaseViewer(id: Long) {
+        viewers.remove(id)
     }
 
     fun recordFrameProcessed(bytes: Int) {
@@ -179,7 +201,8 @@ class CameraManager(private val context: Context) {
     fun getCameraStats(): CameraStats {
         val zoom = boundCamera?.cameraInfo?.zoomState?.value
         val exposure = boundCamera?.cameraInfo?.exposureState
-        val totalViewers = viewerCount.get()
+        purgeStaleViewers()
+        val totalViewers = viewers.size
 
         return CameraStats(
             activeCameraId = activeCameraId,

@@ -26,10 +26,16 @@ private val MJPEG_PREFIX = "--frame\r\nContent-Type: image/jpeg\r\nContent-Lengt
 private val MJPEG_HEADER_END = "\r\n\r\n".toByteArray(Charsets.UTF_8)
 private val MJPEG_FRAME_END = "\r\n".toByteArray(Charsets.UTF_8)
 
-private suspend fun ByteWriteChannel.streamCamera(flow: Flow<ByteArray>, boundary: String) {
+private suspend fun ByteWriteChannel.streamCamera(
+    flow: Flow<ByteArray>,
+    boundary: String,
+    cameraManager: CameraManager,
+    viewerId: Long,
+) {
     val prefix = if (boundary == "frame") MJPEG_PREFIX else "--$boundary\r\nContent-Type: image/jpeg\r\nContent-Length: ".toByteArray(Charsets.UTF_8)
     try {
         flow.conflate().collect { jpegBytes ->
+            cameraManager.touchViewer(viewerId)
             withTimeout(5000L) {
                 writeFully(prefix)
                 writeStringUtf8(jpegBytes.size.toString())
@@ -147,7 +153,8 @@ fun Route.configureCameraRoutes(
         val width = parts.getOrNull(0)?.toIntOrNull() ?: 640
         val height = parts.getOrNull(1)?.toIntOrNull() ?: 480
 
-        if (!cameraManager.tryAcquireViewer()) {
+        val viewerId = cameraManager.acquireViewer()
+        if (viewerId == null) {
             close(CloseReason(CloseReason.Codes.TRY_AGAIN_LATER, "Too many camera viewers"))
             return@webSocket
         }
@@ -162,12 +169,13 @@ fun Route.configureCameraRoutes(
             }
 
             flow.conflate().collect { nalBytes ->
+                cameraManager.touchViewer(viewerId)
                 withTimeout(5000L) { send(Frame.Binary(fin = true, data = nalBytes)) }
             }
         } catch (_: Exception) {
             // Disconnected
         } finally {
-            cameraManager.releaseViewer()
+            cameraManager.releaseViewer(viewerId)
         }
     }
 
@@ -181,7 +189,8 @@ fun Route.configureCameraRoutes(
         val width = parts.getOrNull(0)?.toIntOrNull() ?: 640
         val height = parts.getOrNull(1)?.toIntOrNull() ?: 480
 
-        if (!cameraManager.tryAcquireViewer()) {
+        val viewerId = cameraManager.acquireViewer()
+        if (viewerId == null) {
             close(CloseReason(CloseReason.Codes.TRY_AGAIN_LATER, "Too many camera viewers"))
             return@webSocket
         }
@@ -189,12 +198,13 @@ fun Route.configureCameraRoutes(
         val flow = cameraManager.getFlow(cameraId, width, height, fpsParam, qualityParam, grayscaleParam)
         try {
             flow.conflate().collect { jpegBytes ->
+                cameraManager.touchViewer(viewerId)
                 withTimeout(5000L) { send(Frame.Binary(fin = true, data = jpegBytes)) }
             }
         } catch (_: Exception) {
             // Disconnected
         } finally {
-            cameraManager.releaseViewer()
+            cameraManager.releaseViewer(viewerId)
         }
     }
 
@@ -208,7 +218,8 @@ fun Route.configureCameraRoutes(
         val width = parts.getOrNull(0)?.toIntOrNull() ?: 640
         val height = parts.getOrNull(1)?.toIntOrNull() ?: 480
 
-        if (!cameraManager.tryAcquireViewer()) {
+        val viewerId = cameraManager.acquireViewer()
+        if (viewerId == null) {
             call.respond(HttpStatusCode.TooManyRequests, mapOf("error" to "Too many camera viewers"))
             return@get
         }
@@ -219,9 +230,11 @@ fun Route.configureCameraRoutes(
                 streamCamera(
                     cameraManager.getFlow(cameraId, width, height, fpsParam, qualityParam, grayscaleParam),
                     boundary,
+                    cameraManager,
+                    viewerId,
                 )
             } finally {
-                cameraManager.releaseViewer()
+                cameraManager.releaseViewer(viewerId)
             }
         }
     }
