@@ -3,6 +3,8 @@ package com.commandhub
 import com.commandhub.data.AccessMode
 import com.commandhub.data.PrivacyState
 import com.commandhub.data.evaluateAccess
+import com.commandhub.server.routes.CameraControlResponse
+import com.commandhub.server.routes.SensorReadingResponse
 import com.commandhub.viewmodel.CameraStats
 import com.commandhub.viewmodel.HardwareTelemetry
 import com.commandhub.viewmodel.ImuData
@@ -194,5 +196,38 @@ class CommandHubUnitTest {
         val flashlightDisabledState = baseState.copy(flashlightEnabled = false)
         assertNotNull(flashlightDisabledState.evaluateAccess("/api/flashlight/toggle", "127.0.0.1"))
         assertNull(flashlightDisabledState.evaluateAccess("/hardware", "127.0.0.1"))
+    }
+
+    @Test
+    fun testCameraControlResponseSerialization() {
+        val response = CameraControlResponse(
+            success = true,
+            stats = CameraStats(activeCameraId = "0", resolution = "640x480"),
+        )
+
+        val jsonString = Json.encodeToString(response)
+        assertTrue(jsonString.contains("\"success\":true"))
+        assertTrue(jsonString.contains("\"stats\""))
+
+        val decoded = Json.decodeFromString<CameraControlResponse>(jsonString)
+        assertTrue(decoded.success)
+        assertEquals("0", decoded.stats.activeCameraId)
+    }
+
+    @Test
+    fun testSensorReadingResponseSerialization() {
+        val reading = SensorReadingResponse(
+            id = 1,
+            value = SensorData(type = 1, timestamp = 100L, values = listOf(1f, 2f, 3f)),
+        )
+
+        val decoded = Json.decodeFromString<SensorReadingResponse>(Json.encodeToString(reading))
+        assertEquals(1, decoded.id)
+        assertEquals("ok", decoded.status)
+        assertEquals(3, decoded.value?.values?.size)
+
+        val waiting = Json.decodeFromString<SensorReadingResponse>("""{"id":1,"status":"waiting_for_data"}""")
+        assertNull(waiting.value)
+        assertEquals("waiting_for_data", waiting.status)
     }
 }

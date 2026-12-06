@@ -244,6 +244,8 @@ Remote camera control endpoint. Accepts query parameters:
 - `exposure`: int (e.g. `1`)
 - `torch`: boolean (`true`/`false`)
 
+**Response:** `200 application/json` — [`CameraControlResponse`](#cameracontrolresponse).
+
 ---
 
 ## Sensors
@@ -268,11 +270,10 @@ Lists the device's hardware sensors.
 
 ### `GET /api/sensors/{type}`
 
-Returns the latest buffered reading for one sensor type. The intended response is
-`{"id": <type>, "value": <SensorData>}` when data is available.
-
-> **Known issue:** the current mixed-type map response can fail serialization. Use
-> `/sensors-ws/{type}` until this is fixed.
+Returns the latest buffered reading for one sensor type. The response is
+`{"id": <type>, "value": <SensorData>, "status": "ok"}` when data is available;
+before the first reading, `value` is `null` and `status` is `"waiting_for_data"`.
+See [`SensorReadingResponse`](#sensorreadingresponse).
 
 ### `WS /sensors-ws/{type}`
 
@@ -378,6 +379,19 @@ and by non-loopback access in `LOCAL_ONLY`/`OFFLINE` modes.
 | `minExposureIndex`, `maxExposureIndex` | int | Exposure range |
 | `torchEnabled` | bool | Torch state |
 
+### `CameraControlResponse`
+| Field | Type | Description |
+|---|---|---|
+| `success` | bool | Whether a zoom/exposure change was applied |
+| `stats` | [`CameraStats`](#camerastats) | Camera state after the request |
+
+### `SensorReadingResponse`
+| Field | Type | Description |
+|---|---|---|
+| `id` | int | Android sensor type constant |
+| `value` | [`SensorData`](#sensordata) or null | Latest buffered reading, null before the first reading |
+| `status` | string | `"ok"` or `"waiting_for_data"` |
+
 ### `SensorInfo`
 | Field | Type | Description |
 |---|---|---|
@@ -407,8 +421,8 @@ and by non-loopback access in `LOCAL_ONLY`/`OFFLINE` modes.
 | `thermalStatus` | string | Thermal status |
 | `isOverheating` | bool | Thermal throttling / overheating flag |
 | `cpuUsagePct` | float | App CPU usage percentage |
-| `ramUsedMb` | long | Used RAM in MB |
-| `ramTotalMb` | long | Total RAM in MB |
+| `ramUsedMb` | long | System RAM in use in MB (JVM heap when `ActivityManager` is unavailable) |
+| `ramTotalMb` | long | Total system RAM in MB (JVM heap limit as fallback) |
 
 ---
 

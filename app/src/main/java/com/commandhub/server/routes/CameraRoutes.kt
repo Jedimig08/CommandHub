@@ -2,6 +2,7 @@ package com.commandhub.server.routes
 
 import com.commandhub.server.WebAssetLoader
 import com.commandhub.viewmodel.CameraManager
+import com.commandhub.viewmodel.CameraStats
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.response.respond
@@ -21,6 +22,13 @@ import io.ktor.websocket.Frame
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class CameraControlResponse(
+    val success: Boolean,
+    val stats: CameraStats,
+)
 
 private val MJPEG_PREFIX = "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ".toByteArray(Charsets.UTF_8)
 private val MJPEG_HEADER_END = "\r\n\r\n".toByteArray(Charsets.UTF_8)
@@ -269,6 +277,6 @@ fun Route.configureCameraRoutes(
             updated = true
         }
 
-        call.respond(mapOf("success" to updated, "stats" to cameraManager.getCameraStats()))
+        call.respond(CameraControlResponse(success = updated, stats = cameraManager.getCameraStats()))
     }
 }

@@ -60,6 +60,14 @@ Camera streaming performance and H.264 work that has landed on `main` since the
 
 ### Fixed
 
+- `POST /api/camera/control` and `GET /api/sensors/{type}` now return typed JSON DTOs
+  instead of mixed-type maps that could fail serialization.
+- Closing one sensor WebSocket no longer unregisters the listener for every viewer;
+  sensor listeners are reference-counted and settings changes from the web UI now run
+  on the main thread.
+- Hardware telemetry polling restarts with the foreground service after a stop.
+- Removed unused UART/Bluetooth polling buffers, byte counters, and duplicate
+  main-thread settings wrappers.
 - Terminal keepalive now uses a configurable payload and interval, is only sent after the
   configured idle period, and is no longer echoed to the console. The literal `PING`
   command is treated as normal device data again ([issue #3](https://github.com/Jedimig08/CommandHub/issues/3)).

@@ -1,6 +1,7 @@
 package com.commandhub.server.routes
 
 import com.commandhub.server.WebAssetLoader
+import com.commandhub.viewmodel.SensorData
 import com.commandhub.viewmodel.SensorManager
 import io.ktor.http.ContentType
 import io.ktor.server.response.respond
@@ -12,8 +13,16 @@ import io.ktor.server.websocket.webSocket
 import io.ktor.websocket.send
 import kotlinx.coroutines.channels.consumeEach
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+
+@Serializable
+data class SensorReadingResponse(
+    val id: Int,
+    val value: SensorData? = null,
+    val status: String = "ok",
+)
 
 fun Route.configureSensorRoutes(
     assetLoader: WebAssetLoader,
@@ -54,8 +63,9 @@ fun Route.configureSensorRoutes(
 
     webSocket("/sensors-ws/{type}") {
         val sensorType = call.parameters["type"]?.toIntOrNull() ?: return@webSocket
+        val flow = sensorManager.subscribeSensor(sensorType)
         val job = launch {
-            sensorManager.getSensorFlow(sensorType).collect { data ->
+            flow.collect { data ->
                 send(Json.encodeToString(data))
             }
         }
@@ -63,7 +73,7 @@ fun Route.configureSensorRoutes(
             incoming.consumeEach { }
         } finally {
             job.cancel()
-            sensorManager.stopSensor(sensorType)
+            sensorManager.unsubscribeSensor(sensorType)
         }
     }
 
@@ -74,7 +84,13 @@ fun Route.configureSensorRoutes(
     get("/api/sensors/{type}") {
         val type = call.parameters["type"]?.toIntOrNull() ?: return@get
         val flow = sensorManager.getSensorFlow(type)
-        val latestValue = flow.replayCache.firstOrNull() ?: "waiting for data"
-        call.respond(mapOf("id" to type, "value" to latestValue))
+        val latestValue = flow.replayCache.firstOrNull()
+        call.respond(
+            if (latestValue != null) {
+                SensorReadingResponse(id = type, value = latestValue)
+            } else {
+                SensorReadingResponse(id = type, status = "waiting_for_data")
+            },
+        )
     }
 }
