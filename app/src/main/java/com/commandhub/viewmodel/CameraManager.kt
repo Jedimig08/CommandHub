@@ -464,8 +464,6 @@ class CameraManager(private val context: Context) {
 
             val imgW = imageProxy.width
             val imgH = imageProxy.height
-            val cropW = minOf(targetWidth, imgW)
-            val cropH = minOf(targetHeight, imgH)
 
             val requiredNv21Size = imgW * imgH * 3 / 2
             var nv21 = recycledNv21Buffer.getAndSet(null)
@@ -540,7 +538,7 @@ class CameraManager(private val context: Context) {
                 try {
                     val yuv = YuvImage(nv21Buf, ImageFormat.NV21, imgW, imgH, null)
                     encodeOutputStream.reset()
-                    yuv.compressToJpeg(Rect(0, 0, cropW, cropH), jpegQuality, encodeOutputStream)
+                    yuv.compressToJpeg(Rect(0, 0, imgW, imgH), jpegQuality, encodeOutputStream)
                     val bytes = encodeOutputStream.toByteArray()
                     recordFrameProcessed(bytes.size)
                     flow.tryEmit(bytes)
