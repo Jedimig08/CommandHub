@@ -93,8 +93,8 @@ class CameraManager(private val context: Context) {
     private val encoding = AtomicBoolean(false)
     private val recycledNv21Buffer = AtomicReference<ByteArray?>(null)
     private val encodeOutputStream = ByteArrayOutputStream(256 * 1024)
-    private val cameraFlows = mutableMapOf<String, MutableSharedFlow<ByteArray>>()
-    private val h264Flows = mutableMapOf<String, MutableSharedFlow<ByteArray>>()
+    private val cameraFlows = ConcurrentHashMap<String, MutableSharedFlow<ByteArray>>()
+    private val h264Flows = ConcurrentHashMap<String, MutableSharedFlow<ByteArray>>()
     private var h264Encoder: HardwareH264Encoder? = null
     private var activeH264Config: String? = null
     private var lastLifecycleOwner: LifecycleOwner? = null
@@ -283,9 +283,8 @@ class CameraManager(private val context: Context) {
         quality: Int = 50,
         grayscale: Boolean = false
     ): SharedFlow<ByteArray> {
-        cameraFlows.entries.removeAll { (_, f) -> f.subscriptionCount.value == 0 }
         val flowKey = "$cameraId:$width:$height:$fps:$quality:$grayscale"
-        val flow = cameraFlows.getOrPut(flowKey) {
+        val flow = cameraFlows.computeIfAbsent(flowKey) {
             MutableSharedFlow(
                 replay = 0,
                 extraBufferCapacity = 2,
@@ -324,6 +323,7 @@ class CameraManager(private val context: Context) {
         activeFps = fps
         activeGrayscale = grayscale
         activeQuality = quality
+        activeH264Config = null
         lastFrameTimeMs = 0L
 
         val provider = cameraProvider ?: return
@@ -332,7 +332,7 @@ class CameraManager(private val context: Context) {
         provider.unbindAll()
 
         val flowKey = "$cameraId:$width:$height:$fps:$quality:$grayscale"
-        val flow = cameraFlows.getOrPut(flowKey) {
+        val flow = cameraFlows.computeIfAbsent(flowKey) {
             MutableSharedFlow(replay = 0, extraBufferCapacity = 2, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         }
 
@@ -568,9 +568,8 @@ class CameraManager(private val context: Context) {
         fps: Int = 30,
         bitrate: Int = 2_000_000
     ): SharedFlow<ByteArray> {
-        h264Flows.entries.removeAll { (_, f) -> f.subscriptionCount.value == 0 }
         val flowKey = "$cameraId:$width:$height:$fps:$bitrate"
-        val flow = h264Flows.getOrPut(flowKey) {
+        val flow = h264Flows.computeIfAbsent(flowKey) {
             MutableSharedFlow(
                 replay = 0,
                 extraBufferCapacity = 10,
