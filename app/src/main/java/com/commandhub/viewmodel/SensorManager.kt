@@ -46,19 +46,22 @@ data class SensorInfo(
 
 class SensorManager(context: Context) {
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as AndroidSensorManager
+    private val lock = Any()
     private val sensorFlows = mutableMapOf<Int, MutableSharedFlow<SensorData>>()
     private val listeners = mutableMapOf<Int, SensorEventListener>()
+    private val subscriberCounts = mutableMapOf<Int, Int>()
 
     var currentDelayMode: Int = AndroidSensorManager.SENSOR_DELAY_UI
         private set
 
     fun setSensorDelayMode(delayMode: Int) {
-        if (currentDelayMode == delayMode) return
-        currentDelayMode = delayMode
-        val activeTypes = listeners.keys.toList()
-        activeTypes.forEach { type ->
-            stopSensor(type)
-            registerSensorListener(type)
+        synchronized(lock) {
+            if (currentDelayMode == delayMode) return
+            currentDelayMode = delayMode
+            listeners.keys.toList().forEach { type ->
+                unregisterListenerLocked(type)
+                registerSensorListenerLocked(type)
+            }
         }
     }
 
@@ -68,7 +71,7 @@ class SensorManager(context: Context) {
         }
     }
 
-    private fun registerSensorListener(sensorType: Int): MutableSharedFlow<SensorData> {
+    private fun registerSensorListenerLocked(sensorType: Int): MutableSharedFlow<SensorData> {
         val flow = sensorFlows.getOrPut(sensorType) {
             MutableSharedFlow(replay = 1, extraBufferCapacity = 10, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         }
@@ -98,7 +101,30 @@ class SensorManager(context: Context) {
     }
 
     fun getSensorFlow(sensorType: Int): SharedFlow<SensorData> {
-        return registerSensorListener(sensorType)
+        return synchronized(lock) { registerSensorListenerLocked(sensorType) }
+    }
+
+    fun subscribeSensor(sensorType: Int): SharedFlow<SensorData> {
+        return synchronized(lock) {
+            subscriberCounts[sensorType] = (subscriberCounts[sensorType] ?: 0) + 1
+            registerSensorListenerLocked(sensorType)
+        }
+    }
+
+    fun unsubscribeSensor(sensorType: Int) {
+        synchronized(lock) {
+            val remaining = (subscriberCounts[sensorType] ?: 0) - 1
+            if (remaining > 0) {
+                subscriberCounts[sensorType] = remaining
+            } else {
+                subscriberCounts.remove(sensorType)
+                unregisterListenerLocked(sensorType)
+            }
+        }
+    }
+
+    private fun unregisterListenerLocked(sensorType: Int) {
+        listeners.remove(sensorType)?.let { sensorManager.unregisterListener(it) }
     }
 
     private val imuFlow = MutableSharedFlow<ImuData>(
@@ -168,15 +194,17 @@ class SensorManager(context: Context) {
     }
 
     fun stopSensor(sensorType: Int) {
-        listeners.remove(sensorType)?.let {
-            sensorManager.unregisterListener(it)
+        synchronized(lock) {
+            subscriberCounts.remove(sensorType)
+            unregisterListenerLocked(sensorType)
         }
     }
 
     fun stopAll() {
-        listeners.forEach { (_, listener) ->
-            sensorManager.unregisterListener(listener)
+        synchronized(lock) {
+            listeners.values.forEach { sensorManager.unregisterListener(it) }
+            listeners.clear()
+            subscriberCounts.clear()
         }
-        listeners.clear()
     }
 }

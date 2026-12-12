@@ -46,6 +46,7 @@ class CommandHubService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        container?.hardwareManager?.start()
         return START_STICKY
     }
 

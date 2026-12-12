@@ -1,6 +1,8 @@
 package com.commandhub.data
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import com.commandhub.viewmodel.BluetoothClassicManager
 import com.commandhub.viewmodel.CameraManager
 import com.commandhub.viewmodel.DashboardServer
@@ -11,6 +13,7 @@ import com.commandhub.viewmodel.UartManager
 
 class CommandHubContainer(context: Context) {
     private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
     val privacyManager = PrivacyManager(appContext)
     val uartManager = UartManager(appContext)
     val bluetoothManager = BluetoothClassicManager(appContext)
@@ -34,12 +37,12 @@ class CommandHubContainer(context: Context) {
             hardwareManager = hardwareManager,
             privacyManager = privacyManager,
             getProcessingUrl = { settingsManager.processingUiUrl },
-            setProcessingUrl = { settingsManager.updateProcessingUiUrl(it) },
-            publishDomain = { server.registerService() },
+            setProcessingUrl = { url -> mainHandler.post { settingsManager.updateProcessingUiUrl(url) } },
+            publishDomain = { mainHandler.post { server.registerService() } },
             getKeepScreenOn = { settingsManager.keepScreenOn },
-            setKeepScreenOnEnabled = { settingsManager.setKeepScreenOnEnabled(it) },
+            setKeepScreenOnEnabled = { enabled -> mainHandler.post { settingsManager.setKeepScreenOnEnabled(enabled) } },
             getSensorDelayFastest = { settingsManager.sensorDelayFastest },
-            updateSensorDelayMode = { settingsManager.updateSensorDelayMode(it) },
+            updateSensorDelayMode = { fastest -> mainHandler.post { settingsManager.updateSensorDelayMode(fastest) } },
         )
     }
 

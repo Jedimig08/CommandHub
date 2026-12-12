@@ -15,10 +15,6 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     val privacyManager = container.privacyManager
     val settingsManager = container.settingsManager
 
-    private val server = container.server
-
-    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
-
     val keepScreenOn: Boolean
         get() = settingsManager.keepScreenOn
 
@@ -27,34 +23,6 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
 
     val sensorDelayFastest: Boolean
         get() = settingsManager.sensorDelayFastest
-
-    fun updateProcessingUiUrl(url: String) {
-        mainHandler.post {
-            settingsManager.updateProcessingUiUrl(url)
-        }
-    }
-
-    fun updateSensorDelayMode(fastest: Boolean) {
-        mainHandler.post {
-            settingsManager.updateSensorDelayMode(fastest)
-        }
-    }
-
-    fun setKeepScreenOnEnabled(enabled: Boolean) {
-        mainHandler.post {
-            settingsManager.setKeepScreenOnEnabled(enabled)
-        }
-    }
-
-    fun publishDomain() {
-        mainHandler.post {
-            server.registerService()
-        }
-    }
-
-    init {
-        // Server and managers managed via CommandHubContainer & CommandHubService
-    }
 
     override fun onCleared() {
         super.onCleared()

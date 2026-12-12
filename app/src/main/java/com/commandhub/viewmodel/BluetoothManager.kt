@@ -38,9 +38,6 @@ class BluetoothClassicManager(context: Context) {
     private val _dataFlow = MutableSharedFlow<String>(extraBufferCapacity = 100)
     val dataFlow: SharedFlow<String> = _dataFlow.asSharedFlow()
 
-    private val bufferLock = Any()
-    private val incomingBuffer = StringBuilder()
-
     var onDataReceived: ((String) -> Unit)? = null
 
     @SuppressLint("MissingPermission")
@@ -112,12 +109,6 @@ class BluetoothClassicManager(context: Context) {
                     if (bytes > 0) {
                         val message = String(buffer, 0, bytes, Charsets.UTF_8)
                         Log.d("BT_SPEED", "RX from ESP32: $message")
-                        synchronized(bufferLock) {
-                            if (incomingBuffer.length > 100_000) {
-                                incomingBuffer.delete(0, 50_000)
-                            }
-                            incomingBuffer.append(message)
-                        }
                         _dataFlow.tryEmit(message)
                         onDataReceived?.invoke(message)
                     }
@@ -140,15 +131,6 @@ class BluetoothClassicManager(context: Context) {
             outputStream?.flush()
         } catch (e: IOException) {
             Log.e("BT_CLASSIC", "Write failed", e)
-        }
-    }
-
-    @Suppress("Unused")
-    fun getBuffer(): String {
-        synchronized(bufferLock) {
-            val data = incomingBuffer.toString()
-            incomingBuffer.clear()
-            return data
         }
     }
 

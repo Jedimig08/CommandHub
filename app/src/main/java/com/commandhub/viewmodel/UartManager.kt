@@ -27,10 +27,6 @@ class UartManager(private val context: Context) : SerialInputOutputManager.Liste
     private val _dataFlow = MutableSharedFlow<String>(extraBufferCapacity = 100)
     val dataFlow: SharedFlow<String> = _dataFlow.asSharedFlow()
 
-    // Buffer for legacy HTTP polling
-    private val bufferLock = Any()
-    private val incomingBuffer = StringBuilder()
-
     // Callback for when new data arrives
     var onDataReceived: ((String) -> Unit)? = null
 
@@ -68,10 +64,6 @@ class UartManager(private val context: Context) : SerialInputOutputManager.Liste
     }
 
     var currentBaudRate: Int = 115200
-        private set
-    var rxBytesCount: Long = 0L
-        private set
-    var txBytesCount: Long = 0L
         private set
 
     fun connect(target: String): String {
@@ -118,31 +110,14 @@ class UartManager(private val context: Context) : SerialInputOutputManager.Liste
         try {
             val bytes = (data + "\n").toByteArray(Charsets.UTF_8)
             serialPort?.write(bytes, 2000)
-            txBytesCount += bytes.size
         } catch (e: Exception) {
             Log.e("UART", "Write failed", e)
         }
     }
 
-    @Suppress("Unused")
-    fun getBuffer(): String {
-        synchronized(bufferLock) {
-            val data = incomingBuffer.toString()
-            incomingBuffer.clear()
-            return data
-        }
-    }
-
     override fun onNewData(data: ByteArray?) {
         data?.let {
-            rxBytesCount += it.size
             val message = it.toString(Charsets.UTF_8)
-            synchronized(bufferLock) {
-                if (incomingBuffer.length > 100_000) {
-                    incomingBuffer.delete(0, 50_000)
-                }
-                incomingBuffer.append(message)
-            }
             _dataFlow.tryEmit(message)
             onDataReceived?.invoke(message)
         }
