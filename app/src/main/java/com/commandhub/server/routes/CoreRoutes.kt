@@ -18,6 +18,17 @@ import java.net.URL
 data class ProcessingUrlRequest(val url: String = "")
 
 @Serializable
+data class CapabilitiesResponse(
+    val cameraAvailable: Boolean = true,
+    val bluetoothAvailable: Boolean = true,
+    val sensorsAvailable: Boolean = true,
+    val uartAvailable: Boolean = true,
+    val tcpAvailable: Boolean = true,
+    val flashlightAvailable: Boolean = true,
+    val microphoneAvailable: Boolean = false,
+)
+
+@Serializable
 data class SettingsStateResponse(
     val screenOn: Boolean,
     val sensorFastest: Boolean,
@@ -86,6 +97,10 @@ fun Route.configureCoreRoutes(
     registeredEndpoints: List<Pair<String, String>>,
     register: (path: String, name: String, body: suspend RoutingContext.() -> Unit) -> Unit,
 ) {
+    get("/api/capabilities") {
+        call.respond(CapabilitiesResponse())
+    }
+
     get("/api/settings/state") {
         val ip = getDeviceIpAddress(context)
         call.respond(

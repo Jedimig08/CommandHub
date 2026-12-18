@@ -108,7 +108,7 @@ class BluetoothClassicManager(context: Context) {
                     val bytes = inputStream?.read(buffer) ?: -1
                     if (bytes > 0) {
                         val message = String(buffer, 0, bytes, Charsets.UTF_8)
-                        Log.d("BT_SPEED", "RX from ESP32: $message")
+                        Log.d("BT_CLASSIC", "Received $bytes bytes")
                         _dataFlow.tryEmit(message)
                         onDataReceived?.invoke(message)
                     }
@@ -125,7 +125,7 @@ class BluetoothClassicManager(context: Context) {
 
     fun send(data: String) {
         try {
-            Log.d("BT_SPEED", "TX to ESP32: $data")
+            Log.d("BT_CLASSIC", "Sent ${data.length} bytes")
             val bytes = (data + "\n").toByteArray(Charsets.UTF_8)
             outputStream?.write(bytes)
             outputStream?.flush()

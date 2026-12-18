@@ -249,4 +249,14 @@ class CommandHubUnitTest {
         assertTrue(optionHtml.contains("&lt;v1.0&gt;"))
         assertTrue(!optionHtml.contains("<v1.0>"))
     }
+
+    @Test
+    fun testTcpManagerValidation() {
+        val tcpManager = com.commandhub.viewmodel.TcpManager()
+        val blankIpResult = tcpManager.connect("   ", 8080)
+        assertTrue(blankIpResult.contains("Error"))
+
+        val invalidPortResult = tcpManager.connect("127.0.0.1", 70000)
+        assertTrue(invalidPortResult.contains("Error"))
+    }
 }

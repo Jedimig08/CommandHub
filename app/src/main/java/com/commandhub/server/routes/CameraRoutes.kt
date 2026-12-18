@@ -60,6 +60,12 @@ private suspend fun ByteWriteChannel.streamCamera(
     }
 }
 
+private fun clampWidth(w: Int) = w.coerceIn(64, 4096)
+private fun clampHeight(h: Int) = h.coerceIn(64, 4096)
+private fun clampFps(fps: Int) = fps.coerceIn(1, 60)
+private fun clampQuality(q: Int) = q.coerceIn(1, 100)
+private fun clampBitrate(b: Int) = b.coerceIn(100_000, 50_000_000)
+
 fun Route.configureCameraRoutes(
     assetLoader: WebAssetLoader,
     cameraManager: CameraManager,
@@ -162,11 +168,11 @@ fun Route.configureCameraRoutes(
     webSocket("/h264-ws/{id}") {
         val cameraId = call.parameters["id"] ?: return@webSocket
         val resParam = call.request.queryParameters["res"] ?: "640x480"
-        val fpsParam = call.request.queryParameters["fps"]?.toIntOrNull() ?: 30
-        val bitrateParam = call.request.queryParameters["bitrate"]?.toIntOrNull() ?: 2_000_000
+        val fpsParam = clampFps(call.request.queryParameters["fps"]?.toIntOrNull() ?: 30)
+        val bitrateParam = clampBitrate(call.request.queryParameters["bitrate"]?.toIntOrNull() ?: 2_000_000)
         val parts = resParam.split("x")
-        val width = parts.getOrNull(0)?.toIntOrNull() ?: 640
-        val height = parts.getOrNull(1)?.toIntOrNull() ?: 480
+        val width = clampWidth(parts.getOrNull(0)?.toIntOrNull() ?: 640)
+        val height = clampHeight(parts.getOrNull(1)?.toIntOrNull() ?: 480)
 
         val viewerId = cameraManager.acquireViewer()
         if (viewerId == null) {
@@ -197,12 +203,12 @@ fun Route.configureCameraRoutes(
     webSocket("/camera-ws/{id}") {
         val cameraId = call.parameters["id"] ?: return@webSocket
         val resParam = call.request.queryParameters["res"] ?: "640x480"
-        val fpsParam = call.request.queryParameters["fps"]?.toIntOrNull() ?: 30
-        val qualityParam = call.request.queryParameters["quality"]?.toIntOrNull() ?: 50
+        val fpsParam = clampFps(call.request.queryParameters["fps"]?.toIntOrNull() ?: 30)
+        val qualityParam = clampQuality(call.request.queryParameters["quality"]?.toIntOrNull() ?: 50)
         val grayscaleParam = call.request.queryParameters["grayscale"]?.toBooleanStrictOrNull() ?: false
         val parts = resParam.split("x")
-        val width = parts.getOrNull(0)?.toIntOrNull() ?: 640
-        val height = parts.getOrNull(1)?.toIntOrNull() ?: 480
+        val width = clampWidth(parts.getOrNull(0)?.toIntOrNull() ?: 640)
+        val height = clampHeight(parts.getOrNull(1)?.toIntOrNull() ?: 480)
 
         val viewerId = cameraManager.acquireViewer()
         if (viewerId == null) {
@@ -226,12 +232,12 @@ fun Route.configureCameraRoutes(
     get("/stream/{id}") {
         val cameraId = call.parameters["id"] ?: return@get
         val resParam = call.request.queryParameters["res"] ?: "640x480"
-        val fpsParam = call.request.queryParameters["fps"]?.toIntOrNull() ?: 30
-        val qualityParam = call.request.queryParameters["quality"]?.toIntOrNull() ?: 50
+        val fpsParam = clampFps(call.request.queryParameters["fps"]?.toIntOrNull() ?: 30)
+        val qualityParam = clampQuality(call.request.queryParameters["quality"]?.toIntOrNull() ?: 50)
         val grayscaleParam = call.request.queryParameters["grayscale"]?.toBooleanStrictOrNull() ?: false
         val parts = resParam.split("x")
-        val width = parts.getOrNull(0)?.toIntOrNull() ?: 640
-        val height = parts.getOrNull(1)?.toIntOrNull() ?: 480
+        val width = clampWidth(parts.getOrNull(0)?.toIntOrNull() ?: 640)
+        val height = clampHeight(parts.getOrNull(1)?.toIntOrNull() ?: 480)
 
         val viewerId = cameraManager.acquireViewer()
         if (viewerId == null) {

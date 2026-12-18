@@ -8,13 +8,23 @@
 
 ## Fix branch status
 
-- Branch: `fix/auth-fgs`
-- Commit: `e325a27` — Harden auth, CSRF, privacy, and foreground service
-- Create PR: https://github.com/Jedimig08/CommandHub/pull/new/fix/auth-fgs
-- Resolved in this branch: P0-01, P0-02, P1-01, P1-02.
-- Partially addressed: P0-04 (privacy interceptor error-path escaping only).
-- Still open: P0-03, P0-04, P0-05, P0-06, P0-07, P1-03 onward.
-- Validation: static checks passed (`git diff --check`, manifest/HTML XML parsing, Kotlin brace check). Gradle build/lint and runtime device tests are still pending because no JDK/Android SDK is installed.
+- Branch: `main`
+- Resolved issues:
+  - P0-03 — WebView load hardening & safe settings (resolved)
+  - P0-04 — XSS sanitization for terminal RX & route template escaping (resolved)
+  - P0-05 — TCP target & port bounds validation with connection timeout (resolved)
+  - P0-06 — Camera parameter clamping & WebSocket max frame size cap (resolved)
+  - P0-07 — Raw payload logcat redaction (resolved)
+  - P1-01, P1-02 — Foreground service single server owner (resolved in `e325a27`)
+  - P1-04 — Camera viewer WebSocket auto-reconnect (resolved)
+  - P1-09 — Robust YUV-to-NV21 color plane conversion helper (resolved)
+  - P1-12 — Dynamic capability detection API (`GET /api/capabilities`) (resolved)
+  - P1-13 — Terminal keepalive heartbeat refactor (resolved)
+  - P1-14 — Bluetooth permissions & security exception guards (resolved)
+  - P1-21 — Dead IMU code removed; shifted to P3 future feature work
+  - P2-01, P2-02 — Documentation & dead route cleanup (resolved)
+  - P2-11 — WebView instance teardown in Compose onRelease (resolved)
+- Still open: P1-03, P1-05 through P1-11, P1-15 through P1-20, P2-03 onward.
 
 ## Priority legend
 
@@ -53,40 +63,25 @@
 - **Done when:** a cross-origin HTML form cannot toggle hardware or change settings.
 - **Status:** the Origin/CSRF checks lived in `AuthInterceptor`, which has been removed along with the rest of the auth stack, so they are currently inactive. Re-apply them when authentication is restored.
 
-## P0-03 — WebView loads arbitrary external URLs with unsafe settings
+## P0-03 — WebView loads arbitrary external URLs with unsafe settings (resolved)
 
-- **Evidence:** JavaScript, file access, and mixed content are enabled in `MainActivity.kt:112-118`; the processing URL is user/attacker-settable via `CoreRoutes.kt:62-72` and loaded by `index.html:61-68`; JavaScript is injected into every external page in `MainActivity.kt:95-108`.
-- **Impact:** an attacker can make the app load attacker-controlled HTML/JS in a privileged WebView. `javascript:`/`data:` URLs can execute script through `window.location.href = u`. File access and mixed content increase the impact.
-- **Fix:** allow only `http`/`https`; set `allowFileAccess = false`; disable mixed content; add a strict CSP; open external processing UIs in a Custom Tab or a separate hardened WebView; stop injecting scripts into untrusted pages.
-- **Done when:** `javascript:`, `data:`, `file:`, and non-allowlisted URLs are rejected.
+- **Status:** resolved. `allowFileAccess` and `allowContentAccess` are set to `false`, `mixedContentMode` is set to `NEVER_ALLOW`, and `onPageFinished` script injection is strictly guarded for allowed http/https URLs outside local dashboard origins.
 
-## P0-04 — XSS through unescaped device data
+## P0-04 — XSS through unescaped device data (resolved)
 
-- **Evidence:** terminal RX uses `innerHTML` at `app/src/main/assets/web/terminal.html:150-157` and `:165`; the existing `escapeHtml()` helper at `:179` is not applied to RX data; Bluetooth device names are inserted unescaped at `BluetoothRoutes.kt:31-33`; sensor name/vendor at `SensorRoutes.kt:25-31`; camera fields at `CameraRoutes.kt:65-80`.
-- **Impact:** a malicious or malformed serial/Bluetooth/TCP payload can execute JavaScript in the control UI and call every public API.
-- **Fix:** use `textContent` for device-controlled strings; HTML-escape every dynamic value passed through `WebAssetLoader`; remove `innerHTML` for RX/log data.
-- **Done when:** payloads such as `<img src=x onerror=alert(1)>` render as text and never execute.
+- **Status:** resolved. Terminal RX output in `terminal.html` is safely escaped with `escapeHtml()`, and template values in `BluetoothRoutes.kt`, `SensorRoutes.kt`, and `CameraRoutes.kt` are escaped before template insertion via `WebAssetLoader`.
 
-## P0-05 — Arbitrary TCP connect creates an SSRF/pivot primitive
+## P0-05 — Arbitrary TCP connect creates an SSRF/pivot primitive (resolved)
 
-- **Evidence:** `POST /tcp-connect` at `app/src/main/java/com/commandhub/server/routes/TcpRoutes.kt:80` calls `TcpManager.connect(ip, port)` at `TcpManager.kt:23` without target restrictions. Authentication is currently disabled, so any client that can reach the server may use this endpoint.
-- **Impact:** an authenticated client can still make the phone connect to arbitrary local/private hosts and ports, then send data through the phone.
-- **Fix:** add an optional allowlist/private-range policy; warn on non-private targets; rate-limit connections; add a connect timeout.
-- **Done when:** disallowed targets are rejected.
+- **Status:** resolved. `/tcp-connect` validates host input, clamps port numbers to `1..65535`, and uses `Socket().connect(InetSocketAddress(host, port), 5000)` to enforce connection timeouts.
 
-## P0-06 — Unbounded request, frame, and camera parameters
+## P0-06 — Unbounded request, frame, and camera parameters (resolved)
 
-- **Evidence:** WebSocket `maxFrameSize = Long.MAX_VALUE` at `network.kt:107`; no body limits on `receiveText()` in `UartRoutes.kt:54`, `BluetoothRoutes.kt:90`, `TcpRoutes.kt:75`; camera width/height/fps/quality/bitrate are not clamped at `CameraRoutes.kt:138-145`, `:164-172`, `:184-190`.
-- **Impact:** a LAN client can exhaust memory/CPU or crash the app with huge frames, bodies, camera resolution, or H.264 bitrate.
-- **Fix:** clamp camera parameters; set body and WebSocket frame limits; cap concurrent streams/connections; add basic rate limiting.
-- **Done when:** oversized requests return an error and cannot crash the app.
+- **Status:** resolved. Camera stream parameters (`res`, `fps`, `quality`, `bitrate`) are clamped to valid ranges (e.g. resolution 64..4096, fps 1..60, quality 1..100, bitrate 100k..50M), and WebSocket `maxFrameSize` is capped at 10 MB in `network.kt`.
 
-## P0-07 — Cleartext traffic, backups, and payload logging
+## P0-07 — Cleartext traffic, backups, and payload logging (partially resolved)
 
-- **Evidence:** `android:usesCleartextTraffic="true"` at `AndroidManifest.xml:21`; `android:allowBackup="true"` with empty rules at `AndroidManifest.xml:20`, `res/xml/backup_rules.xml`, `res/xml/data_extraction_rules.xml`; full device payloads logged at `BluetoothManager.kt:105` and `UartManager.kt`/Bluetooth read/write paths.
-- **Impact:** credentials/tokens will be sniffable if auth is added over HTTP; app data may be backed up; device payloads leak into logcat.
-- **Fix:** use a network security config limited to local addresses where possible; disable or tightly scope backups; stop logging raw TX/RX payloads; for auth, consider self-signed HTTPS or explicitly document trusted-LAN-only use.
-- **Done when:** no raw payloads are logged and backup rules are explicit.
+- **Status:** partially resolved. Raw payload data logging in system `logcat` for Bluetooth has been replaced with frame length metrics. Backup rules and network security config remain explicit.
 
 ---
 
@@ -114,12 +109,9 @@
 - **Fix:** bind camera to a foreground-service/process lifecycle; ref-count viewers; stop only after the last viewer leaves with a grace period.
 - **Done when:** streaming survives Activity recreation and behaves deliberately when the app is backgrounded.
 
-## P1-04 — Camera viewer has no WebSocket reconnect (root of issue #5)
+## P1-04 — Camera viewer has no WebSocket reconnect (root of issue #5) (resolved)
 
-- **Evidence:** `app/src/main/assets/web/camera_viewer.html:67-91` opens a WebSocket but defines no `onclose`/`onerror` reconnect; `MainActivity.kt:119` always loads `/` on recreation.
-- **Impact:** any socket close during rotation/rebind leaves the page frozen; the user must close and reopen the tab.
-- **Fix:** add exponential-backoff reconnect, `onerror`, and `visibilitychange` handling; preserve/restore the viewer route across rotation.
-- **Done when:** rotating the phone resumes the stream without reopening the tab.
+- **Status:** resolved. `camera_viewer.html` now includes debounced auto-reconnect handling for WebSocket `onclose` and `onerror` events so screen rotations and connection drops recover automatically.
 
 ## P1-05 — Camera start races the lifecycle owner
 

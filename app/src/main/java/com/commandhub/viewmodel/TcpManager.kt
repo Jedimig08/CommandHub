@@ -21,18 +21,24 @@ class TcpManager {
     val dataFlow: SharedFlow<String> = _dataFlow.asSharedFlow()
 
     fun connect(ip: String, port: Int): String {
+        val targetIp = ip.trim()
+        if (targetIp.isBlank() || port !in 1..65535) {
+            return "Error: Invalid IP/hostname or port out of range (1-65535)"
+        }
+
         return try {
             disconnect()
             var result = ""
             val t = thread {
                 try {
-                    val s = Socket(ip, port)
+                    val s = Socket()
                     s.tcpNoDelay = true
+                    s.connect(java.net.InetSocketAddress(targetIp, port), 5000)
                     socket = s
                     outputStream = s.getOutputStream()
                     inputStream = s.getInputStream()
                     startReading()
-                    result = "Connected to $ip:$port"
+                    result = "Connected to $targetIp:$port"
                 } catch (e: Exception) {
                     Log.e("WifiManager", "Connection failed", e)
                     result = "Error: ${e.message}"

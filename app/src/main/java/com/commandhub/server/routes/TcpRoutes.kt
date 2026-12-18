@@ -80,7 +80,13 @@ fun Route.configureTcpRoutes(
     post("/tcp-connect") {
         try {
             val request = call.receive<TcpConnectRequest>()
-            val result = tcpManager.connect(request.ip, request.port)
+            val ip = request.ip.trim()
+            val port = request.port
+            if (ip.isBlank() || port !in 1..65535) {
+                call.respondText("Invalid connection parameters: host must not be blank and port must be between 1 and 65535.", status = HttpStatusCode.BadRequest)
+                return@post
+            }
+            val result = tcpManager.connect(ip, port)
             call.respondText(result)
         } catch (_: Exception) {
             call.respondText("Invalid connection parameters", status = HttpStatusCode.BadRequest)

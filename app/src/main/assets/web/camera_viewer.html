@@ -50,11 +50,11 @@
             }, 3000);
         }
 
-        function debouncedConnect() {
+        function debouncedConnect(delayMs = 100) {
             clearTimeout(reconnectTimer);
             reconnectTimer = setTimeout(() => {
                 connectCameraWs();
-            }, 100);
+            }, delayMs);
         }
 
         function toggleGrayscale(gray) {
@@ -65,7 +65,11 @@
         }
 
         function connectCameraWs() {
-            if (cameraWs) { try { cameraWs.close(); } catch(e){} }
+            if (cameraWs) {
+                cameraWs.onclose = null;
+                cameraWs.onerror = null;
+                try { cameraWs.close(); } catch(e){}
+            }
             const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
             const wsUrl = protocol + '//' + window.location.host + '/camera-ws/{{cameraId}}?res=' + currentRes + '&fps=' + currentFps + '&quality=' + currentQuality + '&grayscale=' + isGrayscale;
             cameraWs = new WebSocket(wsUrl);
@@ -87,6 +91,13 @@
                     }
                     bitmap.close();
                 } catch(e) {}
+            };
+
+            cameraWs.onclose = function() {
+                debouncedConnect(1000);
+            };
+            cameraWs.onerror = function() {
+                try { cameraWs.close(); } catch(e){}
             };
         }
 

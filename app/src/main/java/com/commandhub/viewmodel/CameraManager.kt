@@ -441,6 +441,55 @@ class CameraManager(private val context: Context) {
 
     fun getDeviceName(): String = "${Build.MANUFACTURER} ${Build.MODEL}"
 
+    private fun copyYuv420ToNv21(imageProxy: ImageProxy, nv21: ByteArray, grayscale: Boolean = false) {
+        val imgW = imageProxy.width
+        val imgH = imageProxy.height
+        val yPlane = imageProxy.planes[0]
+        val uPlane = imageProxy.planes[1]
+        val vPlane = imageProxy.planes[2]
+
+        val yBuffer = yPlane.buffer
+        val uBuffer = uPlane.buffer
+        val vBuffer = vPlane.buffer
+
+        val yRowStride = yPlane.rowStride
+        val uvRowStride = uPlane.rowStride
+        val uvPixelStride = uPlane.pixelStride
+
+        var nv21Offset = 0
+        if (yRowStride == imgW) {
+            yBuffer.get(nv21, 0, imgW * imgH)
+            nv21Offset = imgW * imgH
+        } else {
+            for (row in 0 until imgH) {
+                yBuffer.position(row * yRowStride)
+                yBuffer.get(nv21, nv21Offset, imgW)
+                nv21Offset += imgW
+            }
+        }
+
+        if (grayscale) {
+            Arrays.fill(nv21, nv21Offset, nv21.size, 128.toByte())
+            return
+        }
+
+        val uvHeight = imgH / 2
+        val uvWidth = imgW / 2
+        val uPos = uBuffer.position()
+        val vPos = vBuffer.position()
+
+        for (row in 0 until uvHeight) {
+            val rowStart = row * uvRowStride
+            for (col in 0 until uvWidth) {
+                val uvOffset = rowStart + col * uvPixelStride
+                val vVal = if (vPos + uvOffset < vBuffer.limit()) vBuffer.get(vPos + uvOffset) else 128.toByte()
+                val uVal = if (uPos + uvOffset < uBuffer.limit()) uBuffer.get(uPos + uvOffset) else 128.toByte()
+                nv21[nv21Offset++] = vVal
+                nv21[nv21Offset++] = uVal
+            }
+        }
+    }
+
     private fun processImage(
         imageProxy: ImageProxy,
         flow: MutableSharedFlow<ByteArray>,
@@ -471,55 +520,7 @@ class CameraManager(private val context: Context) {
                 nv21 = ByteArray(requiredNv21Size)
             }
 
-            val yPlane = imageProxy.planes[0]
-            val uPlane = imageProxy.planes[1]
-            val vPlane = imageProxy.planes[2]
-
-            val yBuffer = yPlane.buffer
-            val uBuffer = uPlane.buffer
-            val vBuffer = vPlane.buffer
-
-            val yRowStride = yPlane.rowStride
-            val uvRowStride = uPlane.rowStride
-            val uvPixelStride = uPlane.pixelStride
-
-            // Copy Y plane row by row to strip padding if present
-            var nv21Offset = 0
-            if (yRowStride == imgW) {
-                yBuffer.get(nv21, 0, imgW * imgH)
-                nv21Offset = imgW * imgH
-            } else {
-                for (row in 0 until imgH) {
-                    yBuffer.position(row * yRowStride)
-                    yBuffer.get(nv21, nv21Offset, imgW)
-                    nv21Offset += imgW
-                }
-            }
-
-            if (grayscale) {
-                Arrays.fill(nv21, nv21Offset, requiredNv21Size, 128.toByte())
-            } else {
-                // Copy UV planes interleaving V then U for NV21
-                val uvHeight = imgH / 2
-                val uvWidth = imgW / 2
-
-                if (uvPixelStride == 2 && uvRowStride == imgW && vBuffer.remaining() >= uvHeight * uvRowStride - 1) {
-                    vBuffer.get(nv21, nv21Offset, uvHeight * uvRowStride - 1)
-                    if (vBuffer.remaining() > 0) {
-                        nv21[requiredNv21Size - 1] = uBuffer.get(uBuffer.limit() - 1)
-                    }
-                } else {
-                    for (row in 0 until uvHeight) {
-                        val rowStart = row * uvRowStride
-                        for (col in 0 until uvWidth) {
-                            val vIndex = rowStart + col * uvPixelStride
-                            val uIndex = rowStart + col * uvPixelStride
-                            nv21[nv21Offset++] = vBuffer.get(vIndex)
-                            nv21[nv21Offset++] = uBuffer.get(uIndex)
-                        }
-                    }
-                }
-            }
+            copyYuv420ToNv21(imageProxy, nv21, grayscale)
 
             // Close imageProxy immediately so CameraX analyzer pipeline can proceed
             imageProxy.close()
@@ -691,49 +692,7 @@ class CameraManager(private val context: Context) {
                 nv21 = ByteArray(requiredNv21Size)
             }
 
-            val yPlane = imageProxy.planes[0]
-            val uPlane = imageProxy.planes[1]
-            val vPlane = imageProxy.planes[2]
-
-            val yBuffer = yPlane.buffer
-            val uBuffer = uPlane.buffer
-            val vBuffer = vPlane.buffer
-
-            val yRowStride = yPlane.rowStride
-            val uvRowStride = uPlane.rowStride
-            val uvPixelStride = uPlane.pixelStride
-
-            var nv21Offset = 0
-            if (yRowStride == imgW) {
-                yBuffer.get(nv21, 0, imgW * imgH)
-                nv21Offset = imgW * imgH
-            } else {
-                for (row in 0 until imgH) {
-                    yBuffer.position(row * yRowStride)
-                    yBuffer.get(nv21, nv21Offset, imgW)
-                    nv21Offset += imgW
-                }
-            }
-
-            val uvHeight = imgH / 2
-            val uvWidth = imgW / 2
-
-            if (uvPixelStride == 2 && uvRowStride == imgW && vBuffer.remaining() >= uvHeight * uvRowStride - 1) {
-                vBuffer.get(nv21, nv21Offset, uvHeight * uvRowStride - 1)
-                if (vBuffer.remaining() > 0) {
-                    nv21[requiredNv21Size - 1] = uBuffer.get(uBuffer.limit() - 1)
-                }
-            } else {
-                for (row in 0 until uvHeight) {
-                    val rowStart = row * uvRowStride
-                    for (col in 0 until uvWidth) {
-                        val vIndex = rowStart + col * uvPixelStride
-                        val uIndex = rowStart + col * uvPixelStride
-                        nv21[nv21Offset++] = vBuffer.get(vIndex)
-                        nv21[nv21Offset++] = uBuffer.get(uIndex)
-                    }
-                }
-            }
+            copyYuv420ToNv21(imageProxy, nv21, false)
 
             imageProxy.close()
 

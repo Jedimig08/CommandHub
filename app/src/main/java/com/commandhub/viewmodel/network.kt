@@ -132,7 +132,7 @@ class DashboardServer(
                 install(WebSockets) {
                     pingPeriod = 20.seconds
                     timeout = 40.seconds
-                    maxFrameSize = Long.MAX_VALUE
+                    maxFrameSize = 10 * 1024 * 1024L
                     masking = false
                 }
 
