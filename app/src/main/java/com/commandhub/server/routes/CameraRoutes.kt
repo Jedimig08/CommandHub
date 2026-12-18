@@ -24,6 +24,8 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
 
+import com.commandhub.server.escapeHtml
+
 @Serializable
 data class CameraControlResponse(
     val success: Boolean,
@@ -78,20 +80,23 @@ fun Route.configureCameraRoutes(
             return@register
         }
 
-        val device = cameraManager.getDeviceName()
+        val device = escapeHtml(cameraManager.getDeviceName())
         val cameras = cameraManager.getCameraInfos()
 
         val cameraRows = cameras.joinToString("") { info ->
+            val safeId = escapeHtml(info.id)
+            val safeFacing = escapeHtml(info.facing)
+            val safeType = escapeHtml(info.type)
             val resLinks = info.supportedResolutions.asSequence().take(8).joinToString(" ") { res ->
-                "<a href='/stream/${info.id}?res=${res.width}x${res.height}' style='color:#007AFF; text-decoration:none; font-size:0.85em; margin-right:5px;'>[$res]</a>"
+                "<a href='/stream/$safeId?res=${res.width}x${res.height}' style='color:#007AFF; text-decoration:none; font-size:0.85em; margin-right:5px;'>[$res]</a>"
             }
             """
             <tr>
-                <td><strong>${info.id}</strong></td>
-                <td>${info.facing}</td>
-                <td>${info.type}</td>
+                <td><strong>$safeId</strong></td>
+                <td>$safeFacing</td>
+                <td>$safeType</td>
                 <td>
-                    <a href='/camera/${info.id}' style="background:#007AFF; color:white; padding:4px 10px; border-radius:4px; text-decoration:none; font-weight:bold;">Viewer</a>
+                    <a href='/camera/$safeId' style="background:#007AFF; color:white; padding:4px 10px; border-radius:4px; text-decoration:none; font-weight:bold;">Viewer</a>
                     <div style="margin-top:8px; color:#666;">Streams: $resLinks</div>
                 </td>
             </tr>
@@ -107,6 +112,7 @@ fun Route.configureCameraRoutes(
 
     get("/camera/{id}") {
         val cameraId = call.parameters["id"] ?: ""
+        val safeCameraId = escapeHtml(cameraId)
         val isMinimal = call.request.queryParameters["minimal"] == "true"
         val initialRes = call.request.queryParameters["res"] ?: "640x480"
         val initialFps = call.request.queryParameters["fps"]?.toIntOrNull() ?: 30
@@ -115,7 +121,8 @@ fun Route.configureCameraRoutes(
         val currentCamera = cameras.find { it.id == cameraId }
 
         val otherCamerasLinks = cameras.asSequence().filter { it.id != cameraId }.joinToString(" | ") {
-            "<a href='/camera/${it.id}'>Camera ${it.id}</a>"
+            val safeOtherId = escapeHtml(it.id)
+            "<a href='/camera/$safeOtherId'>Camera $safeOtherId</a>"
         }
 
         val resOptions = currentCamera?.supportedResolutions?.joinToString("") {
@@ -135,7 +142,7 @@ fun Route.configureCameraRoutes(
         val html = assetLoader.load(
             "camera_viewer.html",
             mapOf(
-                "cameraId" to cameraId,
+                "cameraId" to safeCameraId,
                 "headerDisplay" to if (isMinimal) "none" else "block",
                 "canvasMarginTop" to if (isMinimal) "0" else "10px",
                 "pickerPosition" to if (isMinimal) "fixed" else "static",

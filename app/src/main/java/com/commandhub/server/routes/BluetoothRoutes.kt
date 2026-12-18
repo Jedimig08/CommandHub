@@ -18,6 +18,8 @@ import io.ktor.websocket.send
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
+import com.commandhub.server.escapeHtml
+
 private fun isValidBluetoothInput(text: String): Boolean {
     return text.isNotBlank() && text.length <= 200
 }
@@ -30,7 +32,9 @@ fun Route.configureBluetoothRoutes(
     register("/bluetooth", "Bluetooth Console") {
         val devices = bluetoothManager.getPairedDevices()
         val deviceOptions = devices.joinToString("") {
-            "<option value=\"${it.address}\">${it.name} (${it.address})</option>"
+            val safeName = escapeHtml(it.name)
+            val safeAddress = escapeHtml(it.address)
+            "<option value=\"$safeAddress\">$safeName ($safeAddress)</option>"
         }
 
         val controls = """

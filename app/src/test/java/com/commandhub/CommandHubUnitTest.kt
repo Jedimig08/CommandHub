@@ -230,4 +230,23 @@ class CommandHubUnitTest {
         assertNull(waiting.value)
         assertEquals("waiting_for_data", waiting.status)
     }
+
+    @Test
+    fun testEscapeHtmlSanitization() {
+        val unsafeString = "<script>alert(\"XSS & attack\")</script>"
+        val sanitized = com.commandhub.server.escapeHtml(unsafeString)
+        assertEquals("&lt;script&gt;alert(&quot;XSS &amp; attack&quot;)&lt;/script&gt;", sanitized)
+    }
+
+    @Test
+    fun testEscapeHtmlWithDeviceNamesAndQuotes() {
+        val deviceName = "Robot Arm <v1.0> \"Beta\""
+        val sanitized = com.commandhub.server.escapeHtml(deviceName)
+        assertEquals("Robot Arm &lt;v1.0&gt; &quot;Beta&quot;", sanitized)
+
+        // Verify HTML option tag format when escaped
+        val optionHtml = "<option value=\"00:11:22\">$sanitized (00:11:22)</option>"
+        assertTrue(optionHtml.contains("&lt;v1.0&gt;"))
+        assertTrue(!optionHtml.contains("<v1.0>"))
+    }
 }

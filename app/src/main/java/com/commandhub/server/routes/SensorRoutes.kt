@@ -17,6 +17,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
+import com.commandhub.server.escapeHtml
+
 @Serializable
 data class SensorReadingResponse(
     val id: Int,
@@ -32,10 +34,13 @@ fun Route.configureSensorRoutes(
     register("/sensors", "Sensors Hub") {
         val sensors = sensorManager.getAvailableSensors()
         val sensorCards = sensors.joinToString("") { info ->
+            val safeName = escapeHtml(info.name)
+            val safeType = escapeHtml(info.stringType)
+            val safeVendor = escapeHtml(info.vendor)
             """
             <div style="background: white; padding: 20px; border-radius: 12px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); margin-bottom: 10px;">
-                <h3>${info.name}</h3>
-                <p>Type: ${info.stringType} | Vendor: ${info.vendor}</p>
+                <h3>$safeName</h3>
+                <p>Type: $safeType | Vendor: $safeVendor</p>
                 <a href='/sensors/${info.type}' style="display: inline-block; background: #007AFF; color: white; padding: 10px 20px; border-radius: 6px; text-decoration: none; font-weight: bold;">View Data</a>
             </div>
             """
@@ -53,8 +58,8 @@ fun Route.configureSensorRoutes(
         val html = assetLoader.load(
             "sensor_viewer.html",
             mapOf(
-                "sensorName" to (info?.name ?: "Unknown Sensor"),
-                "sensorVendor" to (info?.vendor ?: ""),
+                "sensorName" to escapeHtml(info?.name ?: "Unknown Sensor"),
+                "sensorVendor" to escapeHtml(info?.vendor ?: ""),
                 "sensorType" to sensorType.toString(),
             ),
         )

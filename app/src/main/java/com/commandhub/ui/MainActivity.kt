@@ -158,7 +158,11 @@ class MainActivity : ComponentActivity() {
 
                                         override fun onPageFinished(view: WebView?, url: String?) {
                                             super.onPageFinished(view, url)
-                                            if (url != null && !url.startsWith("http://127.0.0.1:8080") && !url.startsWith("http://localhost:8080")) {
+                                            if (url != null &&
+                                                (url.startsWith("http://") || url.startsWith("https://")) &&
+                                                !url.startsWith("http://127.0.0.1:8080") &&
+                                                !url.startsWith("http://localhost:8080")
+                                            ) {
                                                 val jsInject = """
                                                     (function() {
                                                         if (!document.getElementById('cmdhub-home-btn')) {
@@ -178,9 +182,10 @@ class MainActivity : ComponentActivity() {
                                     settings.apply {
                                         javaScriptEnabled = true
                                         domStorageEnabled = true
-                                        allowFileAccess = true
+                                        allowFileAccess = false
+                                        allowContentAccess = false
                                         loadsImagesAutomatically = true
-                                        mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                     }
                                     loadUrl("http://127.0.0.1:8080/")
                                     webViewInstance = this
@@ -188,6 +193,7 @@ class MainActivity : ComponentActivity() {
                             },
                             modifier = Modifier.fillMaxSize(),
                             onRelease = { view ->
+                                view.stopLoading()
                                 view.destroy()
                                 webViewInstance = null
                             },

@@ -3,6 +3,14 @@ package com.commandhub.server
 import android.content.Context
 import java.util.concurrent.ConcurrentHashMap
 
+fun escapeHtml(value: String): String {
+    return value.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+        .replace("'", "&#39;")
+}
+
 class WebAssetLoader(private val context: Context) {
     private val cache = ConcurrentHashMap<String, String>()
 
