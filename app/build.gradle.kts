@@ -53,6 +53,7 @@ dependencies {
     implementation(libs.androidx.foundation.layout)
     implementation(libs.androidx.compose.foundation)
     testImplementation(libs.junit)
+    testImplementation("io.ktor:ktor-server-test-host:3.0.0")
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(platform(libs.androidx.compose.bom))

@@ -118,6 +118,7 @@ class CameraManager(private val context: Context) {
     private val viewers = ConcurrentHashMap<Long, Long>()
     private val nextViewerId = AtomicLong(0L)
     private val viewerCleanupHandler = Handler(Looper.getMainLooper())
+    private var consecutiveEmptyChecks = 0
 
     init {
         viewerCleanupHandler.postDelayed(object : Runnable {
@@ -131,6 +132,15 @@ class CameraManager(private val context: Context) {
     fun purgeStaleViewers() {
         val cutoff = SystemClock.elapsedRealtime() - VIEWER_IDLE_TIMEOUT_MS
         viewers.entries.removeAll { entry -> entry.value < cutoff }
+        if (viewers.isEmpty()) {
+            consecutiveEmptyChecks++
+            if (consecutiveEmptyChecks >= 3 && boundCamera != null) {
+                Log.i("CameraManager", "No active viewers for 15s. Releasing camera resources.")
+                stopStreaming()
+            }
+        } else {
+            consecutiveEmptyChecks = 0
+        }
     }
 
     fun acquireViewer(): Long? {
@@ -138,11 +148,25 @@ class CameraManager(private val context: Context) {
         if (viewers.size >= MAX_VIEWERS) return null
         val id = nextViewerId.incrementAndGet()
         viewers[id] = SystemClock.elapsedRealtime()
+        consecutiveEmptyChecks = 0
+        restartCameraIfNeeded()
         return id
     }
 
     fun touchViewer(id: Long) {
         viewers[id] = SystemClock.elapsedRealtime()
+        consecutiveEmptyChecks = 0
+        restartCameraIfNeeded()
+    }
+
+    private fun restartCameraIfNeeded() {
+        if (boundCamera == null && activeCameraId != null) {
+            lastLifecycleOwner?.let { owner ->
+                val id = activeCameraId ?: return@let
+                val res = activeResolution ?: Resolution(640, 480)
+                startCamera(owner, id, res.width, res.height, activeFps, activeQuality, activeGrayscale)
+            }
+        }
     }
 
     fun releaseViewer(id: Long) {

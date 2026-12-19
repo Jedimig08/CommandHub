@@ -1,3 +1,6 @@
 <resources>
-    <string name="app_name">commandhub</string>
+    <string name="app_name">CommandHub</string>
+    <string name="notification_title">CommandHub Server Active</string>
+    <string name="notification_text">Listening on port 8080 for remote clients (Secured)</string>
+    <string name="notification_channel_name">CommandHub Background Server Service</string>
 </resources>

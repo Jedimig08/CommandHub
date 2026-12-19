@@ -24,8 +24,8 @@ class CommandHubService : Service() {
 
         createNotificationChannel()
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("CommandHub Server Active")
-            .setContentText("Listening on port 8080 for remote clients (Secured)")
+            .setContentTitle(getString(R.string.notification_title))
+            .setContentText(getString(R.string.notification_text))
             .setSmallIcon(R.drawable.ic_notification_commandhub)
             .setOngoing(true)
             .build()
@@ -70,7 +70,7 @@ class CommandHubService : Service() {
     private fun createNotificationChannel() {
         val serviceChannel = NotificationChannel(
             CHANNEL_ID,
-            "CommandHub Background Server Service",
+            getString(R.string.notification_channel_name),
             NotificationManager.IMPORTANCE_LOW,
         )
         val manager = getSystemService(NotificationManager::class.java)

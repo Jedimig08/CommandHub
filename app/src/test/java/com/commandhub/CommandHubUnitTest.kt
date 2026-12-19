@@ -16,6 +16,17 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import io.ktor.client.request.get
+import io.ktor.client.statement.bodyAsText
+import io.ktor.serialization.kotlinx.json.json
+import io.ktor.server.application.install
+import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.response.respond
+import io.ktor.server.routing.get
+import io.ktor.server.routing.routing
+import io.ktor.server.testing.testApplication
+import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.runBlocking
 
 class CommandHubUnitTest {
 
@@ -306,6 +317,28 @@ class CommandHubUnitTest {
         val tcpManager = com.commandhub.viewmodel.TcpManager()
         tcpManager.send("test_payload")
         tcpManager.disconnect()
+    }
+
+    @Test
+    fun testKtorCapabilitiesEndpoint() {
+        runBlocking<Unit> {
+            testApplication {
+                application {
+                    install(ContentNegotiation) {
+                        json()
+                    }
+                    routing {
+                        get("/api/capabilities") {
+                            call.respond(com.commandhub.server.routes.CapabilitiesResponse())
+                        }
+                    }
+                }
+                val response = client.get("/api/capabilities")
+                assertEquals(HttpStatusCode.OK, response.status)
+                val body = response.bodyAsText()
+                assertTrue(body.contains("cameraAvailable"))
+            }
+        }
     }
 }
 
