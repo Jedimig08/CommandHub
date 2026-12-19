@@ -27,6 +27,9 @@ import kotlinx.serialization.Serializable
 import com.commandhub.server.escapeHtml
 
 @Serializable
+data class ErrorResponse(val error: String)
+
+@Serializable
 data class CameraControlResponse(
     val success: Boolean,
     val stats: CameraStats,
@@ -241,7 +244,7 @@ fun Route.configureCameraRoutes(
 
         val viewerId = cameraManager.acquireViewer()
         if (viewerId == null) {
-            call.respond(HttpStatusCode.TooManyRequests, mapOf("error" to "Too many camera viewers"))
+            call.respond(HttpStatusCode.TooManyRequests, ErrorResponse("Too many camera viewers"))
             return@get
         }
 
@@ -262,7 +265,7 @@ fun Route.configureCameraRoutes(
 
     get("/api/cameras") {
         if (!cameraManager.isReady()) {
-            call.respond(HttpStatusCode.ServiceUnavailable, mapOf("error" to "Camera provider not ready"))
+            call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("Camera provider not ready"))
         } else {
             call.respond(cameraManager.getCameraInfos())
         }

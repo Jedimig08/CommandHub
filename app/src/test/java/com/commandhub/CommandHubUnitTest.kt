@@ -259,4 +259,13 @@ class CommandHubUnitTest {
         val invalidPortResult = tcpManager.connect("127.0.0.1", 70000)
         assertTrue(invalidPortResult.contains("Error"))
     }
+
+    @Test
+    fun testErrorResponseSerialization() {
+        val err = com.commandhub.server.routes.ErrorResponse("Camera provider not ready")
+        val json = Json.encodeToString(err)
+        assertTrue(json.contains("\"error\":\"Camera provider not ready\""))
+        val decoded = Json.decodeFromString<com.commandhub.server.routes.ErrorResponse>(json)
+        assertEquals("Camera provider not ready", decoded.error)
+    }
 }
