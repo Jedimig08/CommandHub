@@ -7,7 +7,6 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.formUrlEncode
 import io.ktor.server.request.receiveStream
 import io.ktor.server.response.header
-import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
@@ -15,10 +14,12 @@ import io.ktor.server.routing.RoutingContext
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
 
-private val PROXY_PREFIX = "/processing-ui"
+private const val PROXY_PREFIX = "/processing-ui"
 
 private val HOP_BY_HOP_HEADERS = setOf(
     "host",
@@ -78,67 +79,76 @@ private suspend fun RoutingContext.proxyRequest(
         }
 
         val method = call.request.local.method.value
-        val connection = URL(target).openConnection() as HttpURLConnection
-        connection.requestMethod = method
-        connection.connectTimeout = 5000
-        connection.readTimeout = 30000
-        connection.instanceFollowRedirects = false
-        connection.doInput = true
 
-        call.request.headers.forEach { name, values ->
-            if (name.lowercase() !in HOP_BY_HOP_HEADERS) {
-                values.forEach { connection.setRequestProperty(name, it) }
+        val (status, contentType, responseBytes, proxiedLocation) = withContext(Dispatchers.IO) {
+            val connection = URL(target).openConnection() as HttpURLConnection
+            connection.requestMethod = method
+            connection.connectTimeout = 5000
+            connection.readTimeout = 30000
+            connection.instanceFollowRedirects = false
+            connection.doInput = true
+
+            call.request.headers.forEach { name, values ->
+                if (name.lowercase() !in HOP_BY_HOP_HEADERS) {
+                    values.forEach { connection.setRequestProperty(name, it) }
+                }
             }
-        }
-        connection.setRequestProperty("X-Forwarded-Prefix", PROXY_PREFIX)
-        connection.setRequestProperty("X-Forwarded-Host", call.request.headers["Host"] ?: "localhost")
+            connection.setRequestProperty("X-Forwarded-Prefix", PROXY_PREFIX)
+            connection.setRequestProperty("X-Forwarded-Host", call.request.headers["Host"] ?: "localhost")
 
-        if (method in setOf("POST", "PUT", "PATCH")) {
-            connection.doOutput = true
-            call.receiveStream().use { input ->
-                connection.outputStream.use { output -> input.copyTo(output) }
+            if (method in setOf("POST", "PUT", "PATCH")) {
+                connection.doOutput = true
+                call.receiveStream().use { input ->
+                    connection.outputStream.use { output -> input.copyTo(output) }
+                }
             }
-        }
 
-        val status = HttpStatusCode.fromValue(connection.responseCode)
-        val contentType = connection.contentType?.let { raw ->
-            runCatching { ContentType.parse(raw) }.getOrNull()
-        } ?: ContentType.Application.OctetStream
+            val statusCode = HttpStatusCode.fromValue(connection.responseCode)
+            val type = connection.contentType?.let { raw ->
+                runCatching { ContentType.parse(raw) }.getOrNull()
+            } ?: ContentType.Application.OctetStream
 
-        val stream = if (connection.responseCode >= 400) {
-            connection.errorStream ?: connection.inputStream
-        } else {
-            connection.inputStream
-        }
-        var bytes = stream.use { it.readBytes() }
-
-        val location = connection.getHeaderField(HttpHeaders.Location)
-        if (status.value in 300..399 && !location.isNullOrBlank()) {
-            val upstreamOrigin = "${parsedBase.protocol}://${parsedBase.host}" +
-                if (parsedBase.port != -1) ":${parsedBase.port}" else ""
-            val proxiedLocation = when {
-                location.startsWith(upstreamOrigin, ignoreCase = true) ->
-                    PROXY_PREFIX + location.removePrefix(upstreamOrigin)
-                location.startsWith("/") -> PROXY_PREFIX + location
-                else -> location
+            val stream = if (connection.responseCode >= 400) {
+                connection.errorStream ?: connection.inputStream
+            } else {
+                connection.inputStream
             }
+            var bytes = stream.use { it.readBytes() }
+
+            val location = connection.getHeaderField(HttpHeaders.Location)
+            var pLocation: String? = null
+            if ((statusCode.value in 300..399) && (!location.isNullOrBlank())) {
+                val upstreamOrigin = "${parsedBase.protocol}://${parsedBase.host}" +
+                    if (parsedBase.port != -1) ":${parsedBase.port}" else ""
+                pLocation = when {
+                    location.startsWith(upstreamOrigin, ignoreCase = true) ->
+                        PROXY_PREFIX + location.removePrefix(upstreamOrigin)
+                    location.startsWith("/") -> PROXY_PREFIX + location
+                    else -> location
+                }
+            }
+
+            if (type.match(ContentType.Text.Html) && bytes.isNotEmpty()) {
+                val html = bytes.toString(Charsets.UTF_8)
+                if (!html.contains("<base", ignoreCase = true)) {
+                    val headMatch = Regex("<head[^>]*>", RegexOption.IGNORE_CASE).find(html)
+                    val insertAt = headMatch?.range?.last?.plus(1) ?: 0
+                    val withBase = html.substring(0, insertAt) +
+                        "<base href=\"$PROXY_PREFIX/\">" +
+                        html.substring(insertAt)
+                    bytes = withBase.toByteArray(Charsets.UTF_8)
+                }
+            }
+
+            Quadruple(statusCode, type, bytes, pLocation)
+        }
+
+        if (proxiedLocation != null) {
             call.response.header(HttpHeaders.Location, proxiedLocation)
         }
 
-        if (contentType.match("text/html") && bytes.isNotEmpty()) {
-            val html = bytes.toString(Charsets.UTF_8)
-            if (!html.contains("<base", ignoreCase = true)) {
-                val headMatch = Regex("<head[^>]*>", RegexOption.IGNORE_CASE).find(html)
-                val insertAt = headMatch?.range?.last?.plus(1) ?: 0
-                val withBase = html.substring(0, insertAt) +
-                    "<base href=\"$PROXY_PREFIX/\">" +
-                    html.substring(insertAt)
-                bytes = withBase.toByteArray(Charsets.UTF_8)
-            }
-        }
-
         call.response.header(HttpHeaders.CacheControl, "no-store")
-        call.respondBytes(bytes, contentType, status)
+        call.respondBytes(responseBytes, contentType, status)
     } catch (e: Exception) {
         call.respondText(
             "Processing proxy error: ${e.message ?: "unknown error"}",
@@ -147,3 +157,6 @@ private suspend fun RoutingContext.proxyRequest(
         )
     }
 }
+
+private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+

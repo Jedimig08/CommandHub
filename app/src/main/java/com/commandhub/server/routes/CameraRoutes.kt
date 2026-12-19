@@ -22,6 +22,7 @@ import io.ktor.websocket.Frame
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.withTimeout
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.serialization.Serializable
 
 import com.commandhub.server.escapeHtml
@@ -49,7 +50,7 @@ private suspend fun ByteWriteChannel.streamCamera(
     try {
         flow.conflate().collect { jpegBytes ->
             cameraManager.touchViewer(viewerId)
-            withTimeout(5000L) {
+            withTimeout(5.seconds) {
                 writeFully(prefix)
                 writeStringUtf8(jpegBytes.size.toString())
                 writeFully(MJPEG_HEADER_END)

@@ -45,8 +45,8 @@ class BluetoothClassicManager(context: Context) {
 
     @SuppressLint("MissingPermission")
     fun getPairedDevices(): List<PairedDeviceInfo> {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            appContext.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+        if ((Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) &&
+            (appContext.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED)) {
             Log.e("BT_CLASSIC", "BLUETOOTH_CONNECT permission not granted")
             return emptyList()
         }
@@ -70,8 +70,8 @@ class BluetoothClassicManager(context: Context) {
 
     @SuppressLint("MissingPermission")
     fun connect(address: String): String = synchronized(connectionLock) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            appContext.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+        if ((Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) &&
+            (appContext.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED)) {
             return "Connection failed: BLUETOOTH_CONNECT permission not granted"
         }
         if (bluetoothAdapter == null) {

@@ -14,7 +14,6 @@ import io.ktor.websocket.send
 import kotlinx.coroutines.channels.consumeEach
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 import com.commandhub.server.escapeHtml
@@ -33,15 +32,15 @@ fun Route.configureSensorRoutes(
 ) {
     register("/sensors", "Sensors Hub") {
         val sensors = sensorManager.getAvailableSensors()
-        val sensorCards = sensors.joinToString("") { info ->
-            val safeName = escapeHtml(info.name)
-            val safeType = escapeHtml(info.stringType)
-            val safeVendor = escapeHtml(info.vendor)
+        val sensorCards = sensors.joinToString("") { (_, name, vendor, type, stringType) ->
+            val safeName = escapeHtml(name)
+            val safeType = escapeHtml(stringType)
+            val safeVendor = escapeHtml(vendor)
             """
             <div style="background: white; padding: 20px; border-radius: 12px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); margin-bottom: 10px;">
                 <h3>$safeName</h3>
                 <p>Type: $safeType | Vendor: $safeVendor</p>
-                <a href='/sensors/${info.type}' style="display: inline-block; background: #007AFF; color: white; padding: 10px 20px; border-radius: 6px; text-decoration: none; font-weight: bold;">View Data</a>
+                <a href='/sensors/$type' style="display: inline-block; background: #007AFF; color: white; padding: 10px 20px; border-radius: 6px; text-decoration: none; font-weight: bold;">View Data</a>
             </div>
             """
         }
@@ -71,7 +70,7 @@ fun Route.configureSensorRoutes(
         val flow = sensorManager.subscribeSensor(sensorType)
         val job = launch {
             flow.collect { data ->
-                send(Json.encodeToString(data))
+                send(Json.encodeToString(SensorData.serializer(), data))
             }
         }
         try {
@@ -91,11 +90,9 @@ fun Route.configureSensorRoutes(
         val flow = sensorManager.getSensorFlow(type)
         val latestValue = flow.replayCache.firstOrNull()
         call.respond(
-            if (latestValue != null) {
-                SensorReadingResponse(id = type, value = latestValue)
-            } else {
-                SensorReadingResponse(id = type, status = "waiting_for_data")
-            },
+            latestValue?.let { SensorReadingResponse(id = type, value = it) }
+                ?: SensorReadingResponse(id = type, status = "waiting_for_data"),
         )
     }
 }
+

@@ -45,7 +45,7 @@ data class SettingsStatusResponse(
     val url: String = "",
 )
 
-fun getDeviceIpAddress(context: Context): String {
+fun getDeviceIpAddress(context: Context? = null): String {
     try {
         val interfaces = java.net.NetworkInterface.getNetworkInterfaces()
         var fallbackIp: String? = null
@@ -55,7 +55,7 @@ fun getDeviceIpAddress(context: Context): String {
             val addrs = intf.inetAddresses
             while (addrs.hasMoreElements()) {
                 val addr = addrs.nextElement()
-                if (!addr.isLoopbackAddress && addr is java.net.Inet4Address) {
+                if ((!addr.isLoopbackAddress) && (addr is java.net.Inet4Address)) {
                     val host = addr.hostAddress
                     if (!host.isNullOrEmpty() && !host.startsWith("169.254")) {
                         if (host.startsWith("192.168.") || host.startsWith("10.") || host.matches(Regex("172\\.(1[6-9]|2[0-9]|3[0-1])\\..*"))) {
@@ -68,7 +68,7 @@ fun getDeviceIpAddress(context: Context): String {
                 }
             }
         }
-        if (fallbackIp != null) return fallbackIp
+        return fallbackIp ?: "127.0.0.1"
     } catch (e: Exception) {
         e.printStackTrace()
     }
@@ -95,7 +95,7 @@ fun Route.configureCoreRoutes(
     getSensorDelayFastest: () -> Boolean = { false },
     updateSensorDelayMode: (Boolean) -> Unit = {},
     registeredEndpoints: List<Pair<String, String>>,
-    register: (path: String, name: String, body: suspend RoutingContext.() -> Unit) -> Unit,
+    @Suppress("UNUSED_PARAMETER") register: (path: String, name: String, body: suspend RoutingContext.() -> Unit) -> Unit,
 ) {
     get("/api/capabilities") {
         call.respond(CapabilitiesResponse())

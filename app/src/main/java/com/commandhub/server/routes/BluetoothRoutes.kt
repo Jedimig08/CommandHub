@@ -21,7 +21,7 @@ import kotlinx.coroutines.launch
 import com.commandhub.server.escapeHtml
 
 private fun isValidBluetoothInput(text: String): Boolean {
-    return text.isNotBlank() && text.length <= 200
+    return text.isNotBlank() && (text.length <= 200)
 }
 
 fun Route.configureBluetoothRoutes(
@@ -31,9 +31,9 @@ fun Route.configureBluetoothRoutes(
 ) {
     register("/bluetooth", "Bluetooth Console") {
         val devices = bluetoothManager.getPairedDevices()
-        val deviceOptions = devices.joinToString("") {
-            val safeName = escapeHtml(it.name)
-            val safeAddress = escapeHtml(it.address)
+        val deviceOptions = devices.joinToString("") { (name, address) ->
+            val safeName = escapeHtml(name)
+            val safeAddress = escapeHtml(address)
             "<option value=\"$safeAddress\">$safeName ($safeAddress)</option>"
         }
 
