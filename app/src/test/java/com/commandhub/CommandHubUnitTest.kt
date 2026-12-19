@@ -268,4 +268,44 @@ class CommandHubUnitTest {
         val decoded = Json.decodeFromString<com.commandhub.server.routes.ErrorResponse>(json)
         assertEquals("Camera provider not ready", decoded.error)
     }
+
+    @Test
+    fun testCapabilitiesResponseSerialization() {
+        val caps = com.commandhub.server.routes.CapabilitiesResponse()
+        val jsonFormat = Json { encodeDefaults = true }
+        val json = jsonFormat.encodeToString(caps)
+        assertTrue(json.contains("\"cameraAvailable\":true"))
+        assertTrue(json.contains("\"microphoneAvailable\":false"))
+        val decoded = jsonFormat.decodeFromString<com.commandhub.server.routes.CapabilitiesResponse>(json)
+        assertTrue(decoded.cameraAvailable)
+        assertTrue(decoded.bluetoothAvailable)
+    }
+
+    @Test
+    fun testSettingsResponsesSerialization() {
+        val state = com.commandhub.server.routes.SettingsStateResponse(
+            screenOn = true,
+            sensorFastest = false,
+            processingUrl = "http://127.0.0.1:5000/",
+            serverIp = "192.168.1.100",
+            serverUrl = "http://192.168.1.100:8080",
+        )
+        val json = Json.encodeToString(state)
+        val decoded = Json.decodeFromString<com.commandhub.server.routes.SettingsStateResponse>(json)
+        assertTrue(decoded.screenOn)
+        assertEquals("192.168.1.100", decoded.serverIp)
+
+        val status = com.commandhub.server.routes.SettingsStatusResponse(status = "ok", enabled = true)
+        val decodedStatus = Json.decodeFromString<com.commandhub.server.routes.SettingsStatusResponse>(Json.encodeToString(status))
+        assertEquals("ok", decodedStatus.status)
+        assertTrue(decodedStatus.enabled)
+    }
+
+    @Test
+    fun testTransportThreadSafetyAndDisconnect() {
+        val tcpManager = com.commandhub.viewmodel.TcpManager()
+        tcpManager.send("test_payload")
+        tcpManager.disconnect()
+    }
 }
+

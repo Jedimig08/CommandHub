@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetSocketAddress
 import java.net.Socket
 import kotlin.concurrent.thread
 
@@ -14,38 +15,49 @@ class TcpManager {
     private var socket: Socket? = null
     private var outputStream: OutputStream? = null
     private var inputStream: InputStream? = null
-    private var isRunning = false
+    @Volatile private var isRunning = false
+
+    private val connectionLock = Any()
+    private val writeLock = Any()
 
     // Flow for real-time WebSocket push
     private val _dataFlow = MutableSharedFlow<String>(extraBufferCapacity = 100)
     val dataFlow: SharedFlow<String> = _dataFlow.asSharedFlow()
 
-    fun connect(ip: String, port: Int): String {
+    fun connect(ip: String, port: Int): String = synchronized(connectionLock) {
         val targetIp = ip.trim()
         if (targetIp.isBlank() || port !in 1..65535) {
             return "Error: Invalid IP/hostname or port out of range (1-65535)"
         }
 
         return try {
-            disconnect()
+            disconnectInternal()
             var result = ""
+            var tempSocket: Socket? = null
             val t = thread {
                 try {
                     val s = Socket()
+                    tempSocket = s
                     s.tcpNoDelay = true
-                    s.connect(java.net.InetSocketAddress(targetIp, port), 5000)
+                    s.connect(InetSocketAddress(targetIp, port), 5000)
                     socket = s
                     outputStream = s.getOutputStream()
                     inputStream = s.getInputStream()
                     startReading()
                     result = "Connected to $targetIp:$port"
                 } catch (e: Exception) {
-                    Log.e("WifiManager", "Connection failed", e)
+                    Log.e("TcpManager", "Connection failed", e)
                     result = "Error: ${e.message}"
+                    runCatching { tempSocket?.close() }
                 }
             }
             t.join(5000)
-            result.ifEmpty { "Connection timed out" }
+            if (t.isAlive) {
+                runCatching { tempSocket?.close() }
+                "Connection timed out"
+            } else {
+                result.ifEmpty { "Connection timed out" }
+            }
         } catch (e: Exception) {
             "Connection logic failed: ${e.message}"
         }
@@ -66,7 +78,7 @@ class TcpManager {
                         break
                     }
                 } catch (e: Exception) {
-                    if (isRunning) Log.e("WifiManager", "Read error", e)
+                    if (isRunning) Log.e("TcpManager", "Read error", e)
                     isRunning = false
                     break
                 }
@@ -77,24 +89,31 @@ class TcpManager {
 
     fun send(data: String) {
         thread {
-            try {
-                val bytes = (data + "\n").toByteArray(Charsets.UTF_8)
-                outputStream?.write(bytes)
-                outputStream?.flush()
-            } catch (e: Exception) {
-                Log.e("WifiManager", "Write failed", e)
+            synchronized(writeLock) {
+                try {
+                    val stream = outputStream ?: return@thread
+                    val bytes = (data + "\n").toByteArray(Charsets.UTF_8)
+                    stream.write(bytes)
+                    stream.flush()
+                } catch (e: Exception) {
+                    Log.e("TcpManager", "Write failed", e)
+                }
             }
         }
     }
 
-    fun disconnect() {
+    fun disconnect() = synchronized(connectionLock) {
+        disconnectInternal()
+    }
+
+    private fun disconnectInternal() {
         isRunning = false
         try {
             inputStream?.close()
             outputStream?.close()
             socket?.close()
         } catch (e: Exception) {
-            Log.e("WifiManager", "Disconnect error", e)
+            Log.e("TcpManager", "Disconnect error", e)
         } finally {
             inputStream = null
             outputStream = null

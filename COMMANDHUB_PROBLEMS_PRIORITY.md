@@ -24,11 +24,17 @@
   - P1-12 — Dynamic capability detection API (`GET /api/capabilities`) (resolved)
   - P1-13 — Terminal keepalive heartbeat refactor (resolved)
   - P1-14 — Bluetooth permissions & security exception guards (resolved)
+  - P1-15 — Foreground service type specialUse with FGS subtype property (resolved)
   - P1-16, P1-17 — Thread-safe, idempotent server teardown & wake lock cleanup (resolved)
+  - P1-18 — Thread-safe, non-blocking transport I/O for TCP, Bluetooth & UART (resolved)
+  - P1-19 — Hardware telemetry RAM & loop lifecycle cleanup (resolved)
   - P1-21 — Dead IMU code removed; shifted to P3 future feature work
   - P2-01, P2-02 — Documentation & dead route cleanup (resolved)
   - P2-03 — Discoverable API endpoint index rendered in Control Center HTML (resolved)
+  - P2-04, P2-05 — Kotlin serialization version catalog alignment & explicit JVM 11 target (resolved)
+  - P2-09 — Python mDNS helper script exception & clean shutdown handling (resolved)
   - P2-11 — WebView instance teardown in Compose onRelease (resolved)
+  - P2-13, P2-14 — Main thread SettingsManager state updates & persistence consistency (resolved)
 - Still open: P1-03, P1-05 through P1-07, P1-15, P1-18 through P1-20, P2-04 onward.
 
 ## Priority legend

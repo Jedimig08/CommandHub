@@ -118,8 +118,8 @@ class DashboardServer(
                 "CommandHub:WakeLock",
             ).apply {
                 setReferenceCounted(false)
-                // Held until stop() releases it, so the server stays alive while the app runs.
-                acquire()
+                // 24-hour max safety timeout so system can release if app crashes unexpectedly
+                acquire(24 * 60 * 60 * 1000L)
             }
         } catch (e: Exception) {
             e.printStackTrace()

@@ -1,14 +1,17 @@
 package com.commandhub.data
 
 import android.content.Context
-import androidx.core.content.edit
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.edit
 import com.commandhub.viewmodel.SensorManager
 
 class SettingsManager(context: Context, private val sensorManager: SensorManager) {
     private val prefs = context.applicationContext.getSharedPreferences("dashboard_prefs", Context.MODE_PRIVATE)
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     var keepScreenOn by mutableStateOf(prefs.getBoolean("keep_screen_on", true))
         private set
@@ -25,22 +28,31 @@ class SettingsManager(context: Context, private val sensorManager: SensorManager
         }
     }
 
+    private fun updateStateOnMainThread(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action()
+        } else {
+            mainHandler.post(action)
+        }
+    }
+
     fun setKeepScreenOnEnabled(enabled: Boolean) {
-        keepScreenOn = enabled
         prefs.edit { putBoolean("keep_screen_on", enabled) }
+        updateStateOnMainThread { keepScreenOn = enabled }
     }
 
     fun updateProcessingUiUrl(url: String) {
-        processingUiUrl = url
         prefs.edit { putString("processing_ui_url", url) }
+        updateStateOnMainThread { processingUiUrl = url }
     }
 
     fun updateSensorDelayMode(fastest: Boolean) {
-        sensorDelayFastest = fastest
         prefs.edit { putBoolean("sensor_delay_fastest", fastest) }
+        updateStateOnMainThread { sensorDelayFastest = fastest }
         sensorManager.setSensorDelayMode(
             if (fastest) android.hardware.SensorManager.SENSOR_DELAY_FASTEST
             else android.hardware.SensorManager.SENSOR_DELAY_UI,
         )
     }
 }
+

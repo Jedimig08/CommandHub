@@ -30,7 +30,10 @@ class BluetoothClassicManager(context: Context) {
     private var socket: BluetoothSocket? = null
     private var outputStream: OutputStream? = null
     private var inputStream: InputStream? = null
-    private var isRunning = false
+    @Volatile private var isRunning = false
+
+    private val connectionLock = Any()
+    private val writeLock = Any()
 
     private val sppUuid = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
 
@@ -66,7 +69,7 @@ class BluetoothClassicManager(context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    fun connect(address: String): String {
+    fun connect(address: String): String = synchronized(connectionLock) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             appContext.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
             return "Connection failed: BLUETOOTH_CONNECT permission not granted"
@@ -80,7 +83,7 @@ class BluetoothClassicManager(context: Context) {
         val device = bluetoothAdapter.getRemoteDevice(address) ?: return "Device not found"
         
         return try {
-            disconnect()
+            disconnectInternal()
             // Use Insecure socket for lower latency on older hardware
             socket = device.createInsecureRfcommSocketToServiceRecord(sppUuid)
             socket?.connect()
@@ -124,17 +127,24 @@ class BluetoothClassicManager(context: Context) {
     }
 
     fun send(data: String) {
-        try {
-            Log.d("BT_CLASSIC", "Sent ${data.length} bytes")
-            val bytes = (data + "\n").toByteArray(Charsets.UTF_8)
-            outputStream?.write(bytes)
-            outputStream?.flush()
-        } catch (e: IOException) {
-            Log.e("BT_CLASSIC", "Write failed", e)
+        synchronized(writeLock) {
+            try {
+                val stream = outputStream ?: return
+                Log.d("BT_CLASSIC", "Sent ${data.length} bytes")
+                val bytes = (data + "\n").toByteArray(Charsets.UTF_8)
+                stream.write(bytes)
+                stream.flush()
+            } catch (e: IOException) {
+                Log.e("BT_CLASSIC", "Write failed", e)
+            }
         }
     }
 
-    fun disconnect() {
+    fun disconnect() = synchronized(connectionLock) {
+        disconnectInternal()
+    }
+
+    private fun disconnectInternal() {
         isRunning = false
         try {
             inputStream?.close()
