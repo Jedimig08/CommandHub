@@ -253,12 +253,16 @@ class CameraManager(private val context: Context) {
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener(
             {
-                cameraProvider = future.get()
-                lastLifecycleOwner?.let { owner ->
-                    activeCameraId?.let { id ->
-                        val res = activeResolution ?: Resolution(640, 480)
-                        startCamera(owner, id, res.width, res.height, activeFps)
+                try {
+                    cameraProvider = future.get()
+                    lastLifecycleOwner?.let { owner ->
+                        activeCameraId?.let { id ->
+                            val res = activeResolution ?: Resolution(640, 480)
+                            startCamera(owner, id, res.width, res.height, activeFps)
+                        }
                     }
+                } catch (e: Exception) {
+                    Log.e("CameraManager", "Failed to initialize CameraProvider", e)
                 }
             },
             ContextCompat.getMainExecutor(context),

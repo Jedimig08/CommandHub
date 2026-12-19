@@ -18,13 +18,14 @@
   - P1-01, P1-02 — Foreground service single server owner (resolved in `e325a27`)
   - P1-04 — Camera viewer WebSocket auto-reconnect (resolved)
   - P1-09 — Robust YUV-to-NV21 color plane conversion helper (resolved)
+  - P1-11 — Camera provider initialization failure isolation (resolved)
   - P1-12 — Dynamic capability detection API (`GET /api/capabilities`) (resolved)
   - P1-13 — Terminal keepalive heartbeat refactor (resolved)
   - P1-14 — Bluetooth permissions & security exception guards (resolved)
   - P1-21 — Dead IMU code removed; shifted to P3 future feature work
   - P2-01, P2-02 — Documentation & dead route cleanup (resolved)
   - P2-11 — WebView instance teardown in Compose onRelease (resolved)
-- Still open: P1-03, P1-05 through P1-11, P1-15 through P1-20, P2-03 onward.
+- Still open: P1-03, P1-05 through P1-10, P1-15 through P1-20, P2-03 onward.
 
 ## Priority legend
 
