@@ -152,7 +152,7 @@ fun Route.configureCoreRoutes(
 
     get("/") {
         val listItems = registeredEndpoints.joinToString("") { (path, name) ->
-            "<li><a href=\"$path\">$name</a></li>"
+            "<li><a href=\"$path\" style=\"color:#38bdf8; font-weight:normal;\">$name ($path)</a></li>"
         }
         val html = assetLoader.load("index.html", mapOf("listItems" to listItems))
         call.respondText(html, ContentType.Text.Html)

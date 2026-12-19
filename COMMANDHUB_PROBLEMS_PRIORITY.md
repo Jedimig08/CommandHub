@@ -19,14 +19,17 @@
   - P1-04 — Camera viewer WebSocket auto-reconnect (resolved)
   - P1-08 — Serializable DTO responses for all Ktor route responses (resolved)
   - P1-09 — Robust YUV-to-NV21 color plane conversion helper (resolved)
+  - P1-10 — H.264 SPS/PPS header delivery handshake for new WebSocket clients (resolved)
   - P1-11 — Camera provider initialization failure isolation (resolved)
   - P1-12 — Dynamic capability detection API (`GET /api/capabilities`) (resolved)
   - P1-13 — Terminal keepalive heartbeat refactor (resolved)
   - P1-14 — Bluetooth permissions & security exception guards (resolved)
+  - P1-16, P1-17 — Thread-safe, idempotent server teardown & wake lock cleanup (resolved)
   - P1-21 — Dead IMU code removed; shifted to P3 future feature work
   - P2-01, P2-02 — Documentation & dead route cleanup (resolved)
+  - P2-03 — Discoverable API endpoint index rendered in Control Center HTML (resolved)
   - P2-11 — WebView instance teardown in Compose onRelease (resolved)
-- Still open: P1-03, P1-05 through P1-07, P1-10, P1-15 through P1-20, P2-03 onward.
+- Still open: P1-03, P1-05 through P1-07, P1-15, P1-18 through P1-20, P2-04 onward.
 
 ## Priority legend
 

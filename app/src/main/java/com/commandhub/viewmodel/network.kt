@@ -213,16 +213,38 @@ class DashboardServer(
         }
     }
 
+    @Volatile private var isServerRunning = false
+
     fun stop() {
-        multicastLock?.let { if (it.isHeld) it.release() }
-        wakeLock?.let { if (it.isHeld) it.release() }
-        server?.stop(1000, 2000)
         synchronized(nsdLock) {
+            if (!isServerRunning && server == null) return
+            isServerRunning = false
+            try {
+                multicastLock?.let { if (it.isHeld) it.release() }
+            } catch (e: Exception) {
+                Log.w("DashboardServer", "Error releasing multicast lock", e)
+            } finally {
+                multicastLock = null
+            }
+            try {
+                wakeLock?.let { if (it.isHeld) it.release() }
+            } catch (e: Exception) {
+                Log.w("DashboardServer", "Error releasing wake lock", e)
+            } finally {
+                wakeLock = null
+            }
+            try {
+                server?.stop(1000, 2000)
+            } catch (e: Exception) {
+                Log.w("DashboardServer", "Error stopping Ktor engine", e)
+            } finally {
+                server = null
+            }
             registrationListener?.let {
                 try {
                     nsdManager?.unregisterService(it)
                 } catch (e: Exception) {
-                    e.printStackTrace()
+                    Log.w("DashboardServer", "Error unregistering NSD service", e)
                 }
                 registrationListener = null
             }

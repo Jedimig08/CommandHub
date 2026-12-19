@@ -186,9 +186,18 @@ fun Route.configureCameraRoutes(
         val flow = cameraManager.getH264Flow(cameraId, width, height, fpsParam, bitrateParam)
 
         try {
-            cameraManager.getH264SpsPps()?.let { spsPps ->
+            var spsPps = cameraManager.getH264SpsPps()
+            if (spsPps == null) {
+                var attempts = 0
+                while (spsPps == null && attempts < 20) {
+                    kotlinx.coroutines.delay(50L)
+                    spsPps = cameraManager.getH264SpsPps()
+                    attempts++
+                }
+            }
+            spsPps?.let {
                 try {
-                    send(Frame.Binary(fin = true, data = spsPps))
+                    send(Frame.Binary(fin = true, data = it))
                 } catch (_: Exception) {}
             }
 
