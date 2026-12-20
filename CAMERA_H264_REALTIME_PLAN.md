@@ -1,0 +1,184 @@
+# Camera H.264 Realtime Plan
+
+Status: agreed plan, not yet implemented. Reviewed against `origin/main` at `4d70c1a`.
+
+This document records the plan to make CommandHub's H.264 camera stream reach the requested frame rate at supported low, mid, and high resolutions. It is based on measured evidence from the phone build available during the investigation, but the implementation must remain device-capability driven rather than assuming every phone can encode every requested size/rate. Since remote `main` has advanced, Phase 0 must re-baseline before code changes.
+
+## Problem
+
+CommandHub generates the phone-side H.264 stream; VisionGraph's `phone_record.py` only records whatever CommandHub emits. Measurements from the investigated phone build showed:
+
+- `960x720 @30fps`: CommandHub `/api/camera/stats` settles around `18-23fps`; receiver sees about `18.7fps`.
+- `4000x3000 @30fps`: CommandHub settles around `1.9fps`; receiver sees about `1.2-1.6fps`.
+- Requested-fps sweep at `960x720`: `10 -> 7fps`, `20 -> 12.6fps`, `30 -> 18.7fps`, `60 -> 24.3fps`.
+- `2400x1080` is slower than `1920x1440` despite fewer pixels, which indicates silent escalation to a slower camera mode.
+- `totalFramesDropped` stays `0` in `/api/camera/stats`, so the producer itself is limited rather than the PC/SSH/remux path.
+- The stream bitrate is far below LAN/Wi-Fi capacity; network throughput is not the bottleneck.
+
+These numbers must be reconfirmed after installing current `main`, because several adjacent camera issues have since been resolved.
+
+## Root causes still open
+
+1. `ImageAnalysis.Builder.setTargetFps(fps)` is not used in `startH264Camera()`. `CONTROL_AE_TARGET_FPS_RANGE` controls auto-exposure and is currently set as `Range(fps, maxOf(fps, 30))`, which is wrong for `fps > 30` and does not guarantee the analyzer frame rate.
+
+2. `RATIO_4_3_FALLBACK_AUTO_STRATEGY` plus `FALLBACK_RULE_CLOSEST_HIGHER` can select a larger/slower sensor mode than requested. This is the leading explanation for `2400x1080` falling below `1920x1440`.
+
+3. `processH264Image()` performs a full-frame YUV -> NV21 conversion on the single `cameraExecutor`, then `HardwareH264Encoder.nv21ToNv12()` performs another full-frame byte-by-byte conversion before copying into MediaCodec. At `4000x3000` this is roughly 18 MB copied and shuffled twice per frame.
+
+4. MediaCodec input/output is coupled: input is queued with a blocking `dequeueInputBuffer(10_000L)`, and output is drained only after each input submission with a zero-timeout loop.
+
+5. `CameraRoutes.kt` still uses `flow.conflate()` for H.264 NAL units. Dropping arbitrary NAL units can corrupt reference frames even if FPS increases.
+
+6. SPS/PPS now has a retry-on-connect loop, but it is not backed by a keyframe request or a stable cache/replay policy across reconnects.
+
+## Already resolved on current main
+
+Do not duplicate these fixes:
+
+- parameter clamping for width/height/fps/quality/bitrate,
+- `ConcurrentHashMap` for camera flows,
+- camera provider initialization failure isolation,
+- automatic camera lifecycle management,
+- full-frame encode instead of cropped top-left encode,
+- robust `copyYuv420ToNv21()` plane handling (`P1-09`),
+- SPS/PPS retry handshake on WebSocket connect (`P1-10`),
+- generic `GET /api/capabilities` boolean flags (`P1-12`).
+
+The generic capabilities endpoint is useful for module availability but does not expose camera resolution/FPS or codec rate support, so it is insufficient for the high-res decision gate.
+
+## Goals
+
+- Make low/mid resolutions reliably reach the requested FPS through the normal H.264 path, especially `<=1920x1440 @30fps`.
+- Determine from device capabilities which higher resolutions/rates are actually supported, instead of guessing.
+- Add a zero-copy high-resolution path where the camera and codec both report support.
+- Preserve the existing `getH264Flow()` API so VisionGraph and `phone_record.py` do not need changes.
+- Keep JPEG/MJPEG behavior, camera controls, viewer limits, and lifecycle behavior intact.
+- Make unsupported resolutions/rates explicit rather than silently falling back.
+
+## Non-goals for this plan
+
+- Do not attempt the full shared-camera-state refactor (`P1-06`) or idle-resource cleanup (`P1-07`) as part of this work unless a phase specifically requires it.
+- Do not promise `4000x3000 @30fps` on every device. High-res realtime is conditional on camera output bandwidth and codec support.
+- Do not solve throughput by lowering the bitrate; the current bottleneck is capture/conversion/encode, not network.
+- Do not change VisionGraph as part of this plan.
+
+## Phase 0 - Capability probe and re-baseline
+
+Add a camera-specific capability probe before choosing a high-res implementation.
+
+Suggested API: `GET /api/camera/capabilities?cameraId=2` returning a `@Serializable` DTO with:
+
+- device manufacturer/model,
+- camera id, facing, type, and supported YUV output sizes,
+- `CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES`,
+- `StreamConfigurationMap.getOutputMinFrameDuration(YUV_420_888, Size)` for supported sizes,
+- H.264 encoder support from `MediaCodecInfo.VideoCapabilities.areSizeAndRateSupported(width, height, fps)` and `getSupportedFrameRatesFor(width, height)`,
+- currently active pipeline and analyzed resolution.
+
+Keep the existing generic `GET /api/capabilities` unchanged. Document the new camera endpoint in `API.md` and add its schema and a Ktor route test alongside the existing endpoint tests in `CommandHubUnitTest.kt`.
+
+After installing current `main`, rerun the existing VisionGraph `phone_resolution_test.py` to capture a fresh baseline for `640x480`, `960x720`, `1920x1080`, `1920x1440`, `2400x1080`, `3840x2160`, and `4000x3000` at `30fps`, recording both CommandHub stats and decoded FPS.
+
+Decision gate for high res:
+
+- If the camera's min frame duration for the requested YUV size is near or below `1000 / fps` with a small margin, and the codec reports support, include that size/rate in the high-res target list.
+- If either side does not report support, document the measured ceiling instead of promising realtime at that size.
+
+## Phase 1 - Low-risk frame-rate and resolution control
+
+Changes in `CameraManager.kt`:
+
+1. Configure the H.264 `ImageAnalysis.Builder` with `.setTargetFps(fps)`; verify compile support in CameraX `1.4.1` and handle invalid ranges.
+2. Select an AE FPS range from `CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES` that contains or is closest to the requested FPS. Do not request unsupported fixed ranges such as `Range(60, 60)` blindly.
+3. Resolve the requested width/height against the camera's supported YUV sizes. Prefer the exact requested size; if unsupported, reject or normalize explicitly and log the actual choice. Do not silently escalate through fallback rules.
+4. Verify the existing route clamps still cover all H.264 parameters after the resolution change; do not re-add duplicate clamping.
+5. Extend `CameraStats` with actual analyzed resolution, selected FPS range, analyzer FPS, encoded FPS, throttle drops, encoder-busy drops, and flow/queue drops. Update `API.md`.
+6. Keep a manual fallback switch if a device rejects `setTargetFps`; log which path is active.
+
+Validation after this phase: rerun the `30fps` sweep and compare analyzer FPS, encoded FPS, and decoded FPS. This alone may recover low/mid resolutions, but is not expected to make `4000x3000` realtime.
+
+## Phase 2 - Remove the CPU conversion round trips
+
+Rework the normal H.264 data path in `CameraManager.kt` / `HardwareH264Encoder`:
+
+1. Feed codec-supported YUV input directly from `ImageProxy` planes into MediaCodec. Prefer `COLOR_FormatYUV420Flexible` with `MediaCodec.getInputImage()`; use a direct plane copy to planar/semi-planar input buffers where flexible input is unavailable.
+2. Preserve the current correct `rowStride` and `pixelStride` handling from `copyYuv420ToNv21()` as regression tests while replacing the intermediate array.
+3. Remove the NV21 intermediate and the byte-by-byte NV21 -> NV12 conversion from the primary path.
+4. Reuse preallocated buffers; avoid allocating an 18 MB array per frame.
+5. Decouple output draining from input submission, preferably via MediaCodec async callback or a dedicated output-drain coroutine/executor.
+6. Keep the current NV21 -> NV12 path only as a guarded fallback for unusual codecs and log when it is used.
+7. Bound frames in flight. Drop before encoding when the pipeline is behind, and count every drop in stats.
+
+Validation after this phase: rerun the sweep, verify correct colors, no decode errors, and improved FPS at `<=1920x1440`.
+
+## Phase 3 - High-res zero-copy path, gated by Phase 0
+
+If the capability probe reports support, add an opt-in Camera2 -> MediaCodec input-surface pipeline for high-res H.264:
+
+1. Add a dedicated class, for example `app/src/main/java/com/commandhub/viewmodel/Camera2H264Pipeline.kt`, to follow the repo convention of one hardware subsystem per file. Do not keep growing `CameraManager.kt`.
+2. Create a MediaCodec H.264 encoder with `createInputSurface()` and run a Camera2 `CameraCaptureSession` repeating request directly into that surface. No CPU YUV copy occurs in this path.
+3. Broadcast encoded NAL units through the same `SharedFlow` used by `getH264Flow()`, so external consumers are unchanged.
+4. Mirror existing controls on the Camera2 repeating request: torch via `FLASH_MODE_TORCH`, exposure via `CONTROL_AE_EXPOSURE_COMPENSATION`, zoom via `CONTROL_ZOOM_RATIO` where available, and logical/physical camera selection for IDs containing `:`.
+5. Use the capability gate to select this path only for sizes/rates both camera and codec report as supported; otherwise fall back to the CameraX path.
+6. Preserve viewer tokens, idle timeout, and max-viewer behavior by reusing the existing viewer management in `CameraManager`.
+7. Handle Camera2 session errors by tearing down cleanly and falling back to the CameraX path with a logged reason.
+
+High-res target list must come from the probe, not hard-coded assumptions. Candidates include `1920x1440 @30fps`, `3840x2160 @30fps`, and `4000x3000 @30fps`.
+
+## Phase 4 - Correct H.264 delivery semantics
+
+1. Remove `flow.conflate()` from the H.264 WebSocket route.
+2. Use a bounded per-viewer output queue; if a viewer cannot keep up, disconnect it or reconnect it on a keyframe. Never silently drop arbitrary NAL units.
+3. Extend the existing SPS/PPS retry handshake: cache SPS/PPS, request a keyframe on viewer connect, and send cached SPS/PPS before the first keyframe.
+4. Keep MJPEG/JPEG conflation behavior unchanged; it is safe for independent JPEG frames.
+
+This avoids new corruption risks introduced by higher FPS.
+
+## Phase 5 - Tests and verification
+
+Unit tests:
+
+- camera capability DTO serialization and Ktor route test,
+- resolution validation and exact-size selection,
+- AE FPS range selection from fake supported ranges,
+- YUV plane copying with padded strides and `pixelStride` of 1 and 2,
+- buffer reuse and drop accounting,
+- viewer-queue overflow policy,
+- SPS/PPS ordering if extracted into pure helpers.
+
+Extend `app/src/test/java/com/commandhub/CommandHubUnitTest.kt` where the existing serialization and Ktor route tests live; add a separate camera test file only if it keeps the suite clearer.
+
+Required commands from `CONTRIBUTING.md`:
+
+```bash
+JAVA_HOME=/opt/android-studio/jbr ./gradlew compileDebugKotlin
+JAVA_HOME=/opt/android-studio/jbr ./gradlew testDebugUnitTest
+JAVA_HOME=/opt/android-studio/jbr ./gradlew lintDebug
+```
+
+On-device validation:
+
+- Android device awake/unlocked, rear camera unobstructed.
+- Rerun `phone_resolution_test.py` for `640x480`, `960x720`, `1920x1080`, `1920x1440`, `2400x1080`, and high-res probe targets at `30fps`.
+- Compare requested FPS, analyzer FPS, encoded FPS, and decoded FPS from `/api/camera/stats` and the probe report.
+- Verify non-black frames, correct colors, continuous decoding, and stable SPS/PPS on reconnect.
+- Verify `GET /api/cameras`, `/api/camera/stats`, `/api/camera/capabilities`, `/camera`, `/h264-ws`, `/camera-ws`, `/stream`, torch, zoom, exposure, rotation/background, and idle viewer release.
+- Verify a deliberately slow viewer is disconnected without corrupting other viewers.
+
+## Acceptance criteria
+
+- Low/mid supported modes (`<=1920x1440`) reach at least `24fps` decoded real-image frames at `30fps` request, ideally `27fps+`, with no decode corruption.
+- `60fps` is accepted only where capability probe and measured output support it; otherwise it is explicitly reported as unsupported.
+- High-res modes pass only if the capability probe supports them and decoded FPS reaches at least `24fps` at `30fps` request. If not, document the measured ceiling and the reason.
+- `4000x3000` is not claimed as realtime unless both camera and codec report support and the on-device test meets the acceptance threshold.
+- No arbitrary NAL dropping; stream remains decodable under normal viewer conditions.
+- All documented build, unit test, lint, and manual checks pass.
+
+## Rollout
+
+- Push this document first as a doc-only commit.
+- Implement Phase 0 and Phase 1 together, validate, then commit.
+- Implement Phase 2, validate, then commit.
+- Implement Phase 3 only for probe-supported modes, validate, then commit.
+- Implement Phase 4 before releasing any higher-FPS behavior broadly.
+- Update `API.md`, `CHANGELOG.md`, and `COMMANDHUB_PROBLEMS_PRIORITY.md` as behavior changes land.
