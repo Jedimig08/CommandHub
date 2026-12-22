@@ -79,6 +79,7 @@ internal suspend fun <T> Flow<T>.collectIntoBoundedQueue(
     val collector = launch {
         collect { item ->
             if (!queue.trySend(item).isSuccess) {
+                queue.cancel()
                 onOverflow()
                 cancel()
             }

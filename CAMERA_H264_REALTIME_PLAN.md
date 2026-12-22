@@ -1,6 +1,8 @@
 # Camera H.264 Realtime Plan
 
-Status: agreed plan, not yet implemented. Reviewed against `origin/main` at `4d70c1a`.
+Status: Phases 0–4 implemented on `main` (`4b652e5` plus follow-up fixes); on-device
+validation pending because the test phone went offline after the baseline capture.
+Originally reviewed against `origin/main` at `4d70c1a`.
 
 This document records the plan to make CommandHub's H.264 camera stream reach the requested frame rate at supported low, mid, and high resolutions. It is based on measured evidence from the phone build available during the investigation, but the implementation must remain device-capability driven rather than assuming every phone can encode every requested size/rate. Since remote `main` has advanced, Phase 0 must re-baseline before code changes.
 

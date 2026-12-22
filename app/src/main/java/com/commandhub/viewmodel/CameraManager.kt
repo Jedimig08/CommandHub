@@ -788,15 +788,17 @@ class CameraManager(private val context: Context) {
                 val sizeAndRateSupport = mutableListOf<SizeRateSupport>()
                 val supportedFrameRates = mutableListOf<FrameRateRangeForSize>()
                 for (size in yuvSizes) {
+                    var anySupported = false
                     for (fps in PROBE_FPS_CANDIDATES) {
                         val supported = try {
                             videoCapabilities.areSizeAndRateSupported(size.width, size.height, fps.toDouble())
-                        } catch (e: Exception) {
-                            Log.w("CameraManager", "Rate probe failed for ${size.width}x${size.height}@$fps", e)
+                        } catch (_: Exception) {
                             false
                         }
+                        if (supported) anySupported = true
                         sizeAndRateSupport.add(SizeRateSupport(size.width, size.height, fps, supported))
                     }
+                    if (!anySupported) continue
                     val range = try {
                         videoCapabilities.getSupportedFrameRatesFor(size.width, size.height)
                     } catch (e: Exception) {
@@ -1047,14 +1049,6 @@ class CameraManager(private val context: Context) {
             Log.w("CameraManager", "Camera2 input-surface pipeline failed to start; falling back to CameraX")
         }
 
-        val encoder = HardwareH264Encoder(
-            width, height, fps, bitrate,
-            onOutputNal = emitNal,
-            onBytesEncoded = { bytesSent -> recordFrameProcessed(bytesSent) },
-        )
-        encoder.start()
-        h264Encoder = encoder
-
         val provider = cameraProvider ?: return
         provider.unbindAll()
 
@@ -1069,6 +1063,14 @@ class CameraManager(private val context: Context) {
             extender.setPhysicalCameraId(parts[1])
         }
         val resolved = configureAnalysis(builder, extender, cameraId, width, height, fps)
+
+        val encoder = HardwareH264Encoder(
+            resolved.width, resolved.height, fps, bitrate,
+            onOutputNal = emitNal,
+            onBytesEncoded = { bytesSent -> recordFrameProcessed(bytesSent) },
+        )
+        encoder.start()
+        h264Encoder = encoder
 
         val analysis = builder.build()
         analysis.setAnalyzer(cameraExecutor) { image ->

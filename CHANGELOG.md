@@ -22,6 +22,8 @@ Camera streaming performance and H.264 work that has landed on `main` since the
 - **Grayscale / Monochrome streaming mode** (`grayscale=true`) across camera streams, reducing bandwidth by 33%–50%.
 - **Camera statistics & control endpoints** (`/api/camera/stats`, `/api/camera/control`) for real-time FPS, bitrate tracking, zoom, and exposure adjustments.
 - **Camera capability probe** (`GET /api/camera/capabilities`) exposing supported YUV sizes with minimum frame durations, AE FPS ranges, H.264 encoder size/rate support, and the active pipeline for device-gated FPS work.
+- **Device-capability-driven H.264 pipeline selection**: a Camera2 → MediaCodec input-surface path for probe-supported high-res modes, with automatic fallback to CameraX on session errors or stalled output.
+- **Extended camera FPS diagnostics** in `/api/camera/stats` (`analyzedResolution`, `h264Pipeline`, `selectedFpsRange`, `targetFpsApplied`, `analyzerFps`, `encodedFps`, and per-reason drop counters).
 - **Runtime settings API** (`/api/settings/*`) for screen-awake, sensor sampling speed,
   processing-UI URL, and mDNS republishing, plus the Control Center settings panel.
 - **Linux/Termux processing-UI launcher** with a saved URL and an injected home button.
@@ -80,6 +82,15 @@ Camera streaming performance and H.264 work that has landed on `main` since the
 
 ### Performance
 
+- H.264 encoding feeds YUV planes directly from `ImageProxy` into MediaCodec
+  (`COLOR_FormatYUV420Flexible`, with a semi-planar fallback), eliminating the
+  NV21 intermediate and the byte-by-byte NV21→NV12 conversion; output draining runs
+  on a dedicated executor and frames in flight are bounded.
+- Exact camera resolution selection with supported AE FPS ranges replaces the
+  aspect-ratio fallback that silently escalated `2400x1080` to `4000x3000`.
+- H.264 WebSocket delivery uses a bounded per-viewer queue and disconnects slow
+  viewers instead of conflating/dropping arbitrary NAL units; SPS/PPS are cached
+  and a keyframe is requested on viewer connect.
 - Camera streaming moved to asynchronous encoding with frame dropping and reduced
   buffer capacity.
 - MJPEG frame headers preallocated and buffers recycled instead of reallocated
