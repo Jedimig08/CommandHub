@@ -21,6 +21,7 @@ Camera streaming performance and H.264 work that has landed on `main` since the
   alternative to MJPEG.
 - **Grayscale / Monochrome streaming mode** (`grayscale=true`) across camera streams, reducing bandwidth by 33%–50%.
 - **Camera statistics & control endpoints** (`/api/camera/stats`, `/api/camera/control`) for real-time FPS, bitrate tracking, zoom, and exposure adjustments.
+- **Camera capability probe** (`GET /api/camera/capabilities`) exposing supported YUV sizes with minimum frame durations, AE FPS ranges, H.264 encoder size/rate support, and the active pipeline for device-gated FPS work.
 - **Runtime settings API** (`/api/settings/*`) for screen-awake, sensor sampling speed,
   processing-UI URL, and mDNS republishing, plus the Control Center settings panel.
 - **Linux/Termux processing-UI launcher** with a saved URL and an injected home button.

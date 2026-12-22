@@ -17,6 +17,43 @@ CommandHub generates the phone-side H.264 stream; VisionGraph's `phone_record.py
 
 These numbers must be reconfirmed after installing current `main`, because several adjacent camera issues have since been resolved.
 
+## Re-baseline (2026-12-21)
+
+Measured on Samsung SM-G781B (camera 2, back ultra-wide), current `main` plus the
+Phase 0 probe, with an unlocked device and `phone_resolution_test.py --fps 30`.
+Bitrate requested: 8 Mbps. Decoded/cadence come from the probe report; CommandHub
+FPS comes from `GET /api/camera/stats` after 5 s of streaming.
+
+| Requested | Decoded FPS | Cadence FPS | CommandHub FPS |
+|---|---|---|---|
+| `640x480` | 16.6 | 22.0 | 21.0 |
+| `960x720` | 20.1 | 25.3 | 24.3 |
+| `1920x1080` | 6.0 | 8.1 | 7.8 |
+| `1920x1440` | 5.8 | 8.1 | 7.8 |
+| `2400x1080` | 1.2 | 2.3 | 1.8 |
+| `3840x2160` | 1.2 | 2.3 | 1.8 |
+| `4000x3000` | 1.0 | 2.5 | 1.8 |
+
+Findings that change how the phases must be implemented:
+
+- `totalFramesDropped` stays `0` at every size; actual bitrate is 12 kbps–705 kbps
+  despite an 8 Mbps request. Capture/conversion/encode is the bottleneck.
+- Requesting `2400x1080` produces an analyzed resolution of `4000x3000`, confirming
+  the silent fallback escalation. The aspect-ratio strategy must be removed.
+- The static capability probe reports `getOutputMinFrameDuration = 33.3 ms` (30 fps)
+  for *every* supported YUV size, and the qcom encoder claims `4000x3000 @30/60`
+  support. Static capability alone therefore cannot gate high-res realtime; the
+  decision gate must also require measured decoded FPS.
+- Available AE ranges are `15`, `24`, `7-30`, and `30`. `Range(60, 60)` is not
+  supported, so requesting a fixed 60 fps range is invalid on this device.
+- Some captures were reported black (brightness 0) at low and high resolutions;
+  lens/exposure should be checked on the next on-device run.
+
+CameraX 1.4.1 does **not** expose `ImageAnalysis.Builder.setTargetFps()`. The
+equivalent Phase 1 work is done through a supported `CONTROL_AE_TARGET_FPS_RANGE`
+selected from `CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES`, plus the existing producer
+throttle.
+
 ## Root causes still open
 
 1. `ImageAnalysis.Builder.setTargetFps(fps)` is not used in `startH264Camera()`. `CONTROL_AE_TARGET_FPS_RANGE` controls auto-exposure and is currently set as `Range(fps, maxOf(fps, 30))`, which is wrong for `fps > 30` and does not guarantee the analyzer frame rate.

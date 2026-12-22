@@ -9,8 +9,10 @@ import android.hardware.camera2.CameraManager as Camera2Manager
 import android.hardware.camera2.CaptureRequest
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -21,6 +23,7 @@ import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -37,10 +40,13 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.serialization.Serializable
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 import java.util.Arrays
+import kotlin.math.abs
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -48,10 +54,19 @@ import java.util.concurrent.atomic.AtomicReference
 data class CameraStats(
     val activeCameraId: String? = null,
     val resolution: String? = null,
+    val analyzedResolution: String? = null,
+    val h264Pipeline: String = "camerax",
     val targetFps: Int = 0,
+    val selectedFpsRange: String? = null,
+    val targetFpsApplied: Boolean = true,
     val currentFps: Float = 0f,
+    val analyzerFps: Float = 0f,
+    val encodedFps: Float = 0f,
     val totalFramesCaptured: Long = 0L,
     val totalFramesDropped: Long = 0L,
+    val throttleDrops: Long = 0L,
+    val encoderBusyDrops: Long = 0L,
+    val queueDrops: Long = 0L,
     val totalBytesStreamed: Long = 0L,
     val bitrateBps: Long = 0L,
     val activeViewers: Int = 0,
@@ -79,11 +94,106 @@ data class CameraInfo(
     val supportedResolutions: List<Resolution> = emptyList(),
 )
 
+@Serializable
+data class FpsRange(val lower: Int, val upper: Int)
+
+@Serializable
+data class YuvOutputSize(
+    val width: Int,
+    val height: Int,
+    val minFrameDurationNs: Long,
+)
+
+@Serializable
+data class SizeRateSupport(
+    val width: Int,
+    val height: Int,
+    val fps: Int,
+    val supported: Boolean,
+)
+
+@Serializable
+data class FrameRateRangeForSize(
+    val width: Int,
+    val height: Int,
+    val minFps: Double,
+    val maxFps: Double,
+)
+
+@Serializable
+data class H264EncoderCapabilities(
+    val name: String,
+    val sizeAndRateSupport: List<SizeRateSupport> = emptyList(),
+    val supportedFrameRates: List<FrameRateRangeForSize> = emptyList(),
+)
+
+@Serializable
+data class CameraCapabilities(
+    val deviceManufacturer: String,
+    val deviceModel: String,
+    val cameraId: String,
+    val facing: String,
+    val type: String,
+    val yuvOutputSizes: List<YuvOutputSize> = emptyList(),
+    val aeAvailableFpsRanges: List<FpsRange> = emptyList(),
+    val h264Encoders: List<H264EncoderCapabilities> = emptyList(),
+    val activePipeline: String = "idle",
+    val analyzedResolution: String? = null,
+)
+
+internal fun selectAeFpsRange(available: Collection<FpsRange>, fps: Int): FpsRange? {
+    if (available.isEmpty()) return null
+    return available.minWithOrNull(
+        compareBy<FpsRange> { range ->
+            if (fps >= range.lower && fps <= range.upper) 0 else 1
+        }.thenBy { range ->
+            if (fps >= range.lower && fps <= range.upper) {
+                range.upper - range.lower
+            } else {
+                minOf(abs(range.lower - fps), abs(range.upper - fps))
+            }
+        }
+    )
+}
+
+internal fun supportsCamera2SurfacePath(
+    capabilities: CameraCapabilities,
+    width: Int,
+    height: Int,
+    fps: Int,
+): Boolean {
+    val isHighRes = width.toLong() * height >= 1920L * 1440
+    val hasYuvSize = capabilities.yuvOutputSizes.any { it.width == width && it.height == height }
+    val hasAeRange = capabilities.aeAvailableFpsRanges.any { fps >= it.lower && fps <= it.upper }
+    val hasCodec = capabilities.h264Encoders.any { encoder ->
+        encoder.sizeAndRateSupport.any {
+            it.width == width && it.height == height && it.fps == fps && it.supported
+        }
+    }
+    return isHighRes && hasYuvSize && hasAeRange && hasCodec
+}
+
+internal fun resolveAnalysisSize(supported: Collection<Resolution>, width: Int, height: Int): Resolution {
+    supported.firstOrNull { it.width == width && it.height == height }?.let { return it }
+    val targetAspect = width.toDouble() / height
+    val targetArea = width.toDouble() * height
+    return supported.minWithOrNull(
+        compareBy<Resolution> { size ->
+            if ((size.width >= size.height) == (width >= height)) 0 else 1
+        }.thenBy { size ->
+            abs(size.width.toDouble() / size.height - targetAspect)
+        }.thenBy { size ->
+            abs(size.width.toDouble() * size.height - targetArea)
+        }
+    ) ?: Resolution(width, height)
+}
+
 class CameraManager(private val context: Context) {
 
     companion object {
         const val MAX_VIEWERS = 10
         const val VIEWER_IDLE_TIMEOUT_MS = 10_000L
+        private val PROBE_FPS_CANDIDATES = listOf(15, 30, 60)
     }
 
     private var cameraProvider: ProcessCameraProvider? = null
@@ -95,12 +205,18 @@ class CameraManager(private val context: Context) {
     private val cameraFlows = ConcurrentHashMap<String, MutableSharedFlow<ByteArray>>()
     private val h264Flows = ConcurrentHashMap<String, MutableSharedFlow<ByteArray>>()
     private var h264Encoder: HardwareH264Encoder? = null
+    private var camera2Pipeline: Camera2H264Pipeline? = null
+    @Volatile private var activeH264Pipeline: String = "camerax"
     private var activeH264Config: String? = null
     private var lastLifecycleOwner: LifecycleOwner? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var activeCameraId: String? = null
     private var activeResolution: Resolution? = null
+    @Volatile private var activeAnalyzedResolution: Resolution? = null
     private var activeFps: Int = 30
+    @Volatile private var selectedFpsRange: String? = null
+    @Volatile private var targetFpsApplied: Boolean = true
+    @Volatile private var targetFpsControlEnabled: Boolean = true
     private var activeGrayscale: Boolean = false
     private var activeQuality: Int = 50
     private var lastFrameTimeMs: Long = 0L
@@ -109,11 +225,18 @@ class CameraManager(private val context: Context) {
 
     private var totalFramesCaptured = 0L
     private var totalFramesDropped = 0L
+    private var throttleDrops = 0L
+    private var encoderBusyDrops = 0L
+    private var queueDrops = 0L
     private var totalBytesStreamed = 0L
     private var lastFpsCalcTime = SystemClock.elapsedRealtime()
     private var framesInLastWindow = 0
     private var bytesInLastWindow = 0L
+    private var analyzerFramesInWindow = 0
+    private var encodedFramesInWindow = 0
     private var currentCalculatedFps = 0f
+    private var currentAnalyzerFps = 0f
+    private var currentEncodedFps = 0f
     private var currentCalculatedBitrate = 0L
     private val viewers = ConcurrentHashMap<Long, Long>()
     private val nextViewerId = AtomicLong(0L)
@@ -160,7 +283,7 @@ class CameraManager(private val context: Context) {
     }
 
     private fun restartCameraIfNeeded() {
-        if (boundCamera == null && activeCameraId != null) {
+        if (boundCamera == null && camera2Pipeline == null && activeCameraId != null) {
             lastLifecycleOwner?.let { owner ->
                 val id = activeCameraId ?: return@let
                 val res = activeResolution ?: Resolution(640, 480)
@@ -177,24 +300,56 @@ class CameraManager(private val context: Context) {
         totalFramesCaptured++
         totalBytesStreamed += bytes
         framesInLastWindow++
+        encodedFramesInWindow++
         bytesInLastWindow += bytes
+    }
 
-        val now = SystemClock.elapsedRealtime()
-        val dt = now - lastFpsCalcTime
-        if (dt >= 1000L) {
-            currentCalculatedFps = (framesInLastWindow * 1000f) / dt
-            currentCalculatedBitrate = (bytesInLastWindow * 8 * 1000L) / dt
-            framesInLastWindow = 0
-            bytesInLastWindow = 0L
-            lastFpsCalcTime = now
-        }
+    fun recordAnalyzerFrame() {
+        analyzerFramesInWindow++
     }
 
     fun recordFrameDropped() {
         totalFramesDropped++
     }
 
+    fun recordThrottleDrop() {
+        totalFramesDropped++
+        throttleDrops++
+    }
+
+    fun recordEncoderBusyDrop() {
+        totalFramesDropped++
+        encoderBusyDrops++
+    }
+
+    fun recordQueueDrop() {
+        totalFramesDropped++
+        queueDrops++
+    }
+
+    private fun refreshFps() {
+        val now = SystemClock.elapsedRealtime()
+        val dt = now - lastFpsCalcTime
+        if (dt >= 1000L) {
+            currentCalculatedFps = (framesInLastWindow * 1000f) / dt
+            currentAnalyzerFps = (analyzerFramesInWindow * 1000f) / dt
+            currentEncodedFps = (encodedFramesInWindow * 1000f) / dt
+            currentCalculatedBitrate = (bytesInLastWindow * 8 * 1000L) / dt
+            framesInLastWindow = 0
+            bytesInLastWindow = 0L
+            analyzerFramesInWindow = 0
+            encodedFramesInWindow = 0
+            lastFpsCalcTime = now
+        }
+    }
+
+    fun setTargetFpsControlEnabled(enabled: Boolean) {
+        targetFpsControlEnabled = enabled
+        Log.i("CameraManager", "Target FPS control ${if (enabled) "enabled" else "disabled (manual fallback)"}")
+    }
+
     fun setZoomRatio(ratio: Float): Boolean {
+        camera2Pipeline?.let { return it.setZoomRatio(ratio) }
         return try {
             val camera = boundCamera ?: return false
             val zoomState = camera.cameraInfo.zoomState.value ?: return false
@@ -208,6 +363,7 @@ class CameraManager(private val context: Context) {
     }
 
     fun setExposureCompensation(index: Int): Boolean {
+        camera2Pipeline?.let { return it.setExposureCompensation(index) }
         return try {
             val camera = boundCamera ?: return false
             val exposureState = camera.cameraInfo.exposureState
@@ -225,15 +381,25 @@ class CameraManager(private val context: Context) {
         val zoom = boundCamera?.cameraInfo?.zoomState?.value
         val exposure = boundCamera?.cameraInfo?.exposureState
         purgeStaleViewers()
+        refreshFps()
         val totalViewers = viewers.size
 
         return CameraStats(
             activeCameraId = activeCameraId,
             resolution = activeResolution?.toString(),
+            analyzedResolution = activeAnalyzedResolution?.toString(),
+            h264Pipeline = activeH264Pipeline,
             targetFps = activeFps,
+            selectedFpsRange = selectedFpsRange,
+            targetFpsApplied = targetFpsApplied,
             currentFps = currentCalculatedFps,
+            analyzerFps = currentAnalyzerFps,
+            encodedFps = currentEncodedFps,
             totalFramesCaptured = totalFramesCaptured,
             totalFramesDropped = totalFramesDropped,
+            throttleDrops = throttleDrops,
+            encoderBusyDrops = encoderBusyDrops,
+            queueDrops = queueDrops,
             totalBytesStreamed = totalBytesStreamed,
             bitrateBps = currentCalculatedBitrate,
             activeViewers = totalViewers,
@@ -249,6 +415,10 @@ class CameraManager(private val context: Context) {
 
     fun setFlashlight(enabled: Boolean) {
         isFlashlightOn = enabled
+        camera2Pipeline?.let {
+            it.setFlashlight(enabled)
+            return
+        }
         try {
             boundCamera?.cameraControl?.enableTorch(enabled)
         } catch (e: Exception) {
@@ -351,7 +521,14 @@ class CameraManager(private val context: Context) {
         activeGrayscale = grayscale
         activeQuality = quality
         activeH264Config = null
+        activeH264Pipeline = "camerax"
+        activeAnalyzedResolution = null
         lastFrameTimeMs = 0L
+
+        camera2Pipeline?.stop()
+        camera2Pipeline = null
+        h264Encoder?.stop()
+        h264Encoder = null
 
         val provider = cameraProvider ?: return
         
@@ -368,29 +545,16 @@ class CameraManager(private val context: Context) {
         
         val builder = ImageAnalysis.Builder()
             .setBackpressureStrategy(STRATEGY_KEEP_ONLY_LATEST)
-            .setResolutionSelector(
-                ResolutionSelector.Builder()
-                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
-                    .setResolutionStrategy(ResolutionStrategy(Size(width, height), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER))
-                    .build()
-            )
 
         val extender = Camera2Interop.Extender(builder)
         if (parts.size == 2 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             extender.setPhysicalCameraId(parts[1])
         }
-        try {
-            extender.setCaptureRequestOption(
-                CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
-                Range(fps, maxOf(fps, 30))
-            )
-        } catch (e: Exception) {
-            Log.w("CameraManager", "Could not set AE target FPS range", e)
-        }
+        val resolved = configureAnalysis(builder, extender, cameraId, width, height, fps)
 
         val analysis = builder.build()
         analysis.setAnalyzer(cameraExecutor) { image ->
-            processImage(image, flow, width, height, fps, quality, grayscale)
+            processImage(image, flow, resolved.width, resolved.height, fps, quality, grayscale)
         }
 
         val selector = CameraSelector.Builder()
@@ -404,7 +568,7 @@ class CameraManager(private val context: Context) {
             if (isFlashlightOn) {
                 try { boundCamera?.cameraControl?.enableTorch(true) } catch (_: Exception) {}
             }
-            Log.d("CameraManager", "Bound camera $cameraId at ${width}x$height @ ${fps}FPS")
+            Log.d("CameraManager", "Bound camera $cameraId at $resolved @ ${fps}FPS (AE $selectedFpsRange)")
         } catch (e: Exception) {
             Log.e("CameraManager", "Failed to bind camera $cameraId", e)
         }
@@ -468,6 +632,191 @@ class CameraManager(private val context: Context) {
 
     fun getDeviceName(): String = "${Build.MANUFACTURER} ${Build.MODEL}"
 
+    private fun getSupportedYuvSizes(cameraId: String): List<Resolution> {
+        val manager = context.getSystemService(Context.CAMERA_SERVICE) as? Camera2Manager ?: return emptyList()
+        return try {
+            manager.getCameraCharacteristics(cameraId)[CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP]
+                ?.getOutputSizes(ImageFormat.YUV_420_888)
+                ?.map { Resolution(it.width, it.height) }
+                .orEmpty()
+        } catch (e: Exception) {
+            Log.w("CameraManager", "Cannot read YUV sizes for $cameraId", e)
+            emptyList()
+        }
+    }
+
+    private fun getAvailableFpsRanges(cameraId: String): List<FpsRange> {
+        val manager = context.getSystemService(Context.CAMERA_SERVICE) as? Camera2Manager ?: return emptyList()
+        return try {
+            manager.getCameraCharacteristics(cameraId)[CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES]
+                ?.map { FpsRange(it.lower, it.upper) }
+                .orEmpty()
+        } catch (e: Exception) {
+            Log.w("CameraManager", "Cannot read AE FPS ranges for $cameraId", e)
+            emptyList()
+        }
+    }
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun configureAnalysis(
+        builder: ImageAnalysis.Builder,
+        extender: Camera2Interop.Extender<*>,
+        cameraId: String,
+        width: Int,
+        height: Int,
+        fps: Int,
+    ): Resolution {
+        val supported = getSupportedYuvSizes(cameraId)
+        val resolved = resolveAnalysisSize(supported, width, height)
+        if (resolved.width != width || resolved.height != height) {
+            Log.w("CameraManager", "Requested ${width}x${height} unsupported for $cameraId; using $resolved")
+        }
+        builder.setResolutionSelector(
+            ResolutionSelector.Builder()
+                .setAspectRatioStrategy(
+                    AspectRatioStrategy(AspectRatio.RATIO_DEFAULT, AspectRatioStrategy.FALLBACK_RULE_NONE)
+                )
+                .setResolutionStrategy(
+                    ResolutionStrategy(Size(resolved.width, resolved.height), ResolutionStrategy.FALLBACK_RULE_NONE)
+                )
+                .build()
+        )
+
+        if (!targetFpsControlEnabled) {
+            targetFpsApplied = false
+            Log.i("CameraManager", "Manual fallback active: AE target FPS range not applied")
+            return resolved
+        }
+
+        val range = selectAeFpsRange(getAvailableFpsRanges(cameraId), fps)
+        if (range == null) {
+            targetFpsApplied = false
+            Log.w("CameraManager", "No supported AE FPS range for $fps on $cameraId; leaving default")
+            return resolved
+        }
+        try {
+            extender.setCaptureRequestOption(
+                CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                Range(range.lower, range.upper)
+            )
+            selectedFpsRange = "${range.lower}-${range.upper}"
+            targetFpsApplied = true
+            Log.d("CameraManager", "Selected AE FPS range ${range.lower}-${range.upper} for request $fps")
+        } catch (e: Exception) {
+            targetFpsApplied = false
+            Log.w("CameraManager", "Could not set AE target FPS range", e)
+        }
+        return resolved
+    }
+
+    fun getCameraCapabilities(cameraId: String): CameraCapabilities? {
+        val manager = context.getSystemService(Context.CAMERA_SERVICE) as? Camera2Manager ?: return null
+        val characteristics = try {
+            manager.getCameraCharacteristics(cameraId)
+        } catch (e: Exception) {
+            Log.w("CameraManager", "Camera $cameraId not found while probing capabilities", e)
+            return null
+        }
+
+        val facing = when (characteristics[CameraCharacteristics.LENS_FACING]) {
+            CameraCharacteristics.LENS_FACING_FRONT -> "Front"
+            CameraCharacteristics.LENS_FACING_BACK -> "Back"
+            else -> "External"
+        }
+        val focal = characteristics[CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS]?.maxOrNull() ?: 0f
+        val type = when {
+            focal < 2.2f -> "UltraWide"
+            focal < 5.8f -> "Wide"
+            else -> "Telephoto"
+        }
+
+        val map = characteristics[CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP]
+        val yuvSizes = map?.getOutputSizes(ImageFormat.YUV_420_888)?.toList().orEmpty()
+        val yuvOutputSizes = yuvSizes.map { size ->
+            val minFrameDurationNs = try {
+                map?.getOutputMinFrameDuration(ImageFormat.YUV_420_888, size) ?: 0L
+            } catch (e: Exception) {
+                Log.w("CameraManager", "No min frame duration for ${size.width}x${size.height}", e)
+                0L
+            }
+            YuvOutputSize(size.width, size.height, minFrameDurationNs)
+        }
+
+        val aeAvailableFpsRanges = characteristics[CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES]
+            ?.map { FpsRange(it.lower, it.upper) }
+            .orEmpty()
+
+        val pipeline = when {
+            camera2Pipeline != null -> "camera2-surface"
+            activeH264Config != null -> "h264"
+            boundCamera != null -> "jpeg"
+            else -> "idle"
+        }
+
+        return CameraCapabilities(
+            deviceManufacturer = Build.MANUFACTURER,
+            deviceModel = Build.MODEL,
+            cameraId = cameraId,
+            facing = facing,
+            type = type,
+            yuvOutputSizes = yuvOutputSizes,
+            aeAvailableFpsRanges = aeAvailableFpsRanges,
+            h264Encoders = probeH264Encoders(yuvSizes),
+            activePipeline = pipeline,
+            analyzedResolution = activeAnalyzedResolution?.toString(),
+        )
+    }
+
+    private fun probeH264Encoders(yuvSizes: List<Size>): List<H264EncoderCapabilities> {
+        val result = mutableListOf<H264EncoderCapabilities>()
+        try {
+            val codecInfos = MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos
+            for (info in codecInfos) {
+                if (!info.isEncoder) continue
+                val supportsAvc = info.supportedTypes?.any {
+                    it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true)
+                } == true
+                if (!supportsAvc) continue
+
+                val videoCapabilities = try {
+                    info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)?.videoCapabilities
+                } catch (e: Exception) {
+                    Log.w("CameraManager", "Cannot read H.264 capabilities for ${info.name}", e)
+                    null
+                } ?: continue
+
+                val sizeAndRateSupport = mutableListOf<SizeRateSupport>()
+                val supportedFrameRates = mutableListOf<FrameRateRangeForSize>()
+                for (size in yuvSizes) {
+                    for (fps in PROBE_FPS_CANDIDATES) {
+                        val supported = try {
+                            videoCapabilities.areSizeAndRateSupported(size.width, size.height, fps.toDouble())
+                        } catch (e: Exception) {
+                            Log.w("CameraManager", "Rate probe failed for ${size.width}x${size.height}@$fps", e)
+                            false
+                        }
+                        sizeAndRateSupport.add(SizeRateSupport(size.width, size.height, fps, supported))
+                    }
+                    val range = try {
+                        videoCapabilities.getSupportedFrameRatesFor(size.width, size.height)
+                    } catch (e: Exception) {
+                        Log.w("CameraManager", "Frame-rate range probe failed for ${size.width}x${size.height}", e)
+                        null
+                    }
+                    if (range != null) {
+                        supportedFrameRates.add(
+                            FrameRateRangeForSize(size.width, size.height, range.lower, range.upper)
+                        )
+                    }
+                }
+                result.add(H264EncoderCapabilities(info.name, sizeAndRateSupport, supportedFrameRates))
+            }
+        } catch (e: Exception) {
+            Log.w("CameraManager", "Failed to enumerate H.264 encoders", e)
+        }
+        return result
+    }
+
     private fun copyYuv420ToNv21(imageProxy: ImageProxy, nv21: ByteArray, grayscale: Boolean = false) {
         val imgW = imageProxy.width
         val imgH = imageProxy.height
@@ -527,6 +876,7 @@ class CameraManager(private val context: Context) {
         grayscale: Boolean = false
     ) {
         try {
+            recordAnalyzerFrame()
             if (flow.subscriptionCount.value == 0) {
                 imageProxy.close()
                 return
@@ -535,11 +885,13 @@ class CameraManager(private val context: Context) {
             val minIntervalMs = if (targetFps > 0) 1000L / targetFps else 0L
             if (minIntervalMs > 0 && (now - lastFrameTimeMs) < minIntervalMs) {
                 imageProxy.close()
+                recordThrottleDrop()
                 return
             }
 
             val imgW = imageProxy.width
             val imgH = imageProxy.height
+            activeAnalyzedResolution = Resolution(imgW, imgH)
 
             val requiredNv21Size = imgW * imgH * 3 / 2
             var nv21 = recycledNv21Buffer.getAndSet(null)
@@ -554,7 +906,7 @@ class CameraManager(private val context: Context) {
 
             if (encoding.getAndSet(true)) {
                 recycledNv21Buffer.set(nv21)
-                recordFrameDropped()
+                recordEncoderBusyDrop()
                 return // encoder busy -> drop this frame without updating lastFrameTimeMs
             }
 
@@ -585,7 +937,11 @@ class CameraManager(private val context: Context) {
         }
     }
 
-    fun getH264SpsPps(): ByteArray? = h264Encoder?.getSpsPps()
+    fun getH264SpsPps(): ByteArray? = camera2Pipeline?.getSpsPps() ?: h264Encoder?.getSpsPps()
+
+    fun requestH264Keyframe() {
+        camera2Pipeline?.requestKeyframe() ?: h264Encoder?.requestKeyframe()
+    }
 
     fun getH264Flow(
         cameraId: String,
@@ -598,8 +954,8 @@ class CameraManager(private val context: Context) {
         val flow = h264Flows.computeIfAbsent(flowKey) {
             MutableSharedFlow(
                 replay = 0,
-                extraBufferCapacity = 10,
-                onBufferOverflow = BufferOverflow.DROP_OLDEST,
+                extraBufferCapacity = 32,
+                onBufferOverflow = BufferOverflow.SUSPEND,
             )
         }
 
@@ -626,21 +982,78 @@ class CameraManager(private val context: Context) {
         flow: MutableSharedFlow<ByteArray>
     ) {
         val config = "$cameraId:$width:$height:$fps:$bitrate"
-        if (activeH264Config == config && boundCamera != null) return
+        if (activeH264Config == config && (boundCamera != null || camera2Pipeline != null)) return
 
+        camera2Pipeline?.stop()
+        camera2Pipeline = null
         h264Encoder?.stop()
-        val encoder = HardwareH264Encoder(width, height, fps, bitrate) { nalBytes, _ ->
-            flow.tryEmit(nalBytes)
-        }
-        encoder.start()
-        h264Encoder = encoder
+        h264Encoder = null
+        cameraProvider?.unbindAll()
+        boundCamera = null
+        activeH264Pipeline = "camerax"
 
         lastLifecycleOwner = lifecycleOwner
         activeCameraId = cameraId
         activeResolution = Resolution(width, height)
         activeFps = fps
         activeH264Config = config
+        activeAnalyzedResolution = null
         lastFrameTimeMs = 0L
+
+        val emitNal: (ByteArray, Boolean) -> Unit = { bytes, _ ->
+            if (!flow.tryEmit(bytes)) recordQueueDrop()
+        }
+        val caps = getCameraCapabilities(cameraId)
+        val aeRange = selectAeFpsRange(getAvailableFpsRanges(cameraId), fps)
+        if (caps != null && aeRange != null && supportsCamera2SurfacePath(caps, width, height, fps)) {
+            val pipeline = Camera2H264Pipeline(
+                context,
+                cameraId,
+                width,
+                height,
+                fps,
+                bitrate,
+                Range(aeRange.lower, aeRange.upper),
+                onOutputNal = emitNal,
+                onBytesEncoded = { bytesSent -> recordFrameProcessed(bytesSent) },
+                onError = { reason ->
+                    mainHandler.post {
+                        fallbackToCameraX(lifecycleOwner, config, cameraId, width, height, fps, bitrate, flow, reason)
+                    }
+                },
+            )
+            if (pipeline.start()) {
+                camera2Pipeline = pipeline
+                activeH264Pipeline = "camera2-surface"
+                activeAnalyzedResolution = Resolution(width, height)
+                selectedFpsRange = "${aeRange.lower}-${aeRange.upper}"
+                targetFpsApplied = true
+                if (isFlashlightOn) pipeline.setFlashlight(true)
+                Log.d("CameraManager", "Started Camera2 input-surface H.264 at ${width}x${height} @ ${fps}FPS (AE $selectedFpsRange)")
+                val framesAtStart = totalFramesCaptured
+                mainHandler.postDelayed({
+                    if (camera2Pipeline === pipeline && activeH264Pipeline == "camera2-surface" &&
+                        totalFramesCaptured <= framesAtStart
+                    ) {
+                        fallbackToCameraX(
+                            lifecycleOwner, config, cameraId, width, height, fps, bitrate, flow,
+                            "no encoded frames within 3s",
+                        )
+                    }
+                }, 3000L)
+                return
+            }
+            pipeline.stop()
+            Log.w("CameraManager", "Camera2 input-surface pipeline failed to start; falling back to CameraX")
+        }
+
+        val encoder = HardwareH264Encoder(
+            width, height, fps, bitrate,
+            onOutputNal = emitNal,
+            onBytesEncoded = { bytesSent -> recordFrameProcessed(bytesSent) },
+        )
+        encoder.start()
+        h264Encoder = encoder
 
         val provider = cameraProvider ?: return
         provider.unbindAll()
@@ -650,25 +1063,12 @@ class CameraManager(private val context: Context) {
 
         val builder = ImageAnalysis.Builder()
             .setBackpressureStrategy(STRATEGY_KEEP_ONLY_LATEST)
-            .setResolutionSelector(
-                ResolutionSelector.Builder()
-                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
-                    .setResolutionStrategy(ResolutionStrategy(Size(width, height), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER))
-                    .build()
-            )
 
         val extender = Camera2Interop.Extender(builder)
         if (parts.size == 2 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             extender.setPhysicalCameraId(parts[1])
         }
-        try {
-            extender.setCaptureRequestOption(
-                CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
-                Range(fps, maxOf(fps, 30))
-            )
-        } catch (e: Exception) {
-            Log.w("CameraManager", "Could not set AE target FPS range", e)
-        }
+        val resolved = configureAnalysis(builder, extender, cameraId, width, height, fps)
 
         val analysis = builder.build()
         analysis.setAnalyzer(cameraExecutor) { image ->
@@ -686,10 +1086,30 @@ class CameraManager(private val context: Context) {
             if (isFlashlightOn) {
                 try { boundCamera?.cameraControl?.enableTorch(true) } catch (_: Exception) {}
             }
-            Log.d("CameraManager", "Bound camera $cameraId for H.264 at ${width}x$height @ ${fps}FPS")
+            Log.d("CameraManager", "Bound camera $cameraId for H.264 at $resolved @ ${fps}FPS (AE $selectedFpsRange)")
         } catch (e: Exception) {
             Log.e("CameraManager", "Failed to bind camera $cameraId for H.264", e)
         }
+    }
+
+    private fun fallbackToCameraX(
+        lifecycleOwner: LifecycleOwner,
+        failedConfig: String,
+        cameraId: String,
+        width: Int,
+        height: Int,
+        fps: Int,
+        bitrate: Int,
+        flow: MutableSharedFlow<ByteArray>,
+        reason: String,
+    ) {
+        if (activeH264Config != failedConfig || activeH264Pipeline != "camera2-surface") return
+        Log.w("CameraManager", "Camera2 input-surface path failed ($reason); falling back to CameraX")
+        camera2Pipeline?.stop()
+        camera2Pipeline = null
+        activeH264Pipeline = "camerax"
+        activeH264Config = null
+        startH264Camera(lifecycleOwner, cameraId, width, height, fps, bitrate, flow)
     }
 
     private fun processH264Image(
@@ -699,6 +1119,7 @@ class CameraManager(private val context: Context) {
         encoder: HardwareH264Encoder
     ) {
         try {
+            recordAnalyzerFrame()
             if (flow.subscriptionCount.value == 0) {
                 imageProxy.close()
                 return
@@ -707,43 +1128,20 @@ class CameraManager(private val context: Context) {
             val minIntervalMs = if (targetFps > 0) 1000L / targetFps else 0L
             if (minIntervalMs > 0 && (now - lastFrameTimeMs) < minIntervalMs) {
                 imageProxy.close()
+                recordThrottleDrop()
                 return
             }
 
-            val imgW = imageProxy.width
-            val imgH = imageProxy.height
-
-            val requiredNv21Size = imgW * imgH * 3 / 2
-            var nv21 = recycledNv21Buffer.getAndSet(null)
-            if (nv21 == null || nv21.size != requiredNv21Size) {
-                nv21 = ByteArray(requiredNv21Size)
-            }
-
-            copyYuv420ToNv21(imageProxy, nv21, false)
-
+            activeAnalyzedResolution = Resolution(imageProxy.width, imageProxy.height)
+            val ptsUs = System.nanoTime() / 1000L
+            val result = encoder.encodeImage(imageProxy, ptsUs)
             imageProxy.close()
 
-            if (encoding.getAndSet(true)) {
-                recycledNv21Buffer.set(nv21)
-                recordFrameDropped()
-                return
-            }
-
-            lastFrameTimeMs = now
-            val ptsUs = System.nanoTime() / 1000L
-            val nv21Buf = nv21
-
-            encodeExecutor.execute {
-                try {
-                    encoder.encodeNv21(nv21Buf, ptsUs) { bytesSent ->
-                        recordFrameProcessed(bytesSent)
-                    }
-                } catch (e: Exception) {
-                    Log.e("CameraManager", "H264 Encoding error", e)
-                } finally {
-                    recycledNv21Buffer.set(nv21Buf)
-                    encoding.set(false)
-                }
+            when (result) {
+                EncodeResult.ACCEPTED -> lastFrameTimeMs = now
+                EncodeResult.BUSY -> recordEncoderBusyDrop()
+                EncodeResult.QUEUE_FULL -> recordQueueDrop()
+                EncodeResult.ERROR -> recordEncoderBusyDrop()
             }
         } catch (e: Exception) {
             Log.e("CameraManager", "Processing H264 error", e)
@@ -754,14 +1152,43 @@ class CameraManager(private val context: Context) {
     }
 
     fun stopStreaming() {
+        camera2Pipeline?.stop()
+        camera2Pipeline = null
         h264Encoder?.stop()
         h264Encoder = null
+        activeH264Pipeline = "camerax"
         activeH264Config = null
         cameraProvider?.unbindAll()
         boundCamera = null
         activeCameraId = null
         activeResolution = null
+        activeAnalyzedResolution = null
         activeFps = 30
+    }
+}
+
+enum class EncodeResult { ACCEPTED, BUSY, QUEUE_FULL, ERROR }
+
+internal fun copyYuvPlane(
+    src: ByteBuffer,
+    srcRowStride: Int,
+    srcPixelStride: Int,
+    dst: ByteBuffer,
+    dstRowStride: Int,
+    dstPixelStride: Int,
+    width: Int,
+    height: Int,
+) {
+    for (row in 0 until height) {
+        val srcRow = row * srcRowStride
+        val dstRow = row * dstRowStride
+        for (col in 0 until width) {
+            val s = srcRow + col * srcPixelStride
+            val d = dstRow + col * dstPixelStride
+            if (s >= src.position() && s < src.limit() && d >= 0 && d < dst.capacity()) {
+                dst.put(d, src.get(s))
+            }
+        }
     }
 }
 
@@ -771,20 +1198,20 @@ class HardwareH264Encoder(
     private val height: Int,
     private val fps: Int = 30,
     private val bitrate: Int = 2_000_000,
-    private val onOutputNal: (ByteArray, Boolean) -> Unit
+    private val onOutputNal: (ByteArray, Boolean) -> Unit,
+    private val onBytesEncoded: ((Int) -> Unit)? = null,
 ) {
+    companion object {
+        private const val MAX_FRAMES_IN_FLIGHT = 3
+    }
+
     private var mediaCodec: MediaCodec? = null
     @Volatile private var isRunning = false
-    private var spsPpsData: ByteArray? = null
-    private var nv12Buffer: ByteArray? = null
-
-    private fun getOrAllocateNv12(size: Int): ByteArray {
-        var buf = nv12Buffer
-        if (buf == null || buf.size != size) {
-            buf = ByteArray(size)
-            nv12Buffer = buf
-        }
-        return buf
+    @Volatile private var spsPpsData: ByteArray? = null
+    @Volatile private var flexibleInput = false
+    private val framesInFlight = AtomicInteger(0)
+    private val outputExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "h264-output-drain").apply { isDaemon = true }
     }
 
     fun getSpsPps(): ByteArray? = spsPpsData
@@ -792,73 +1219,163 @@ class HardwareH264Encoder(
     fun start() {
         if (isRunning) return
         try {
+            val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            val colorFormats = codec.codecInfo
+                .getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                .colorFormats
+            val supportsFlexible = colorFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+            flexibleInput = supportsFlexible
+
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar)
+                setInteger(
+                    MediaFormat.KEY_COLOR_FORMAT,
+                    if (supportsFlexible) MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+                    else MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
+                )
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             }
-
-            val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             codec.start()
             mediaCodec = codec
             isRunning = true
-            Log.d("H264Encoder", "Hardware MediaCodec H.264 encoder started at ${width}x${height} @ ${fps}FPS (${bitrate / 1000}kbps)")
+            Log.d(
+                "H264Encoder",
+                "Started ${width}x${height} @ ${fps}FPS (${bitrate / 1000}kbps), " +
+                    "input=${if (supportsFlexible) "YUV420Flexible" else "YUV420SemiPlanar fallback"}"
+            )
+            outputExecutor.execute { drainOutput(codec) }
         } catch (e: Exception) {
             Log.e("H264Encoder", "Failed to start MediaCodec H.264 encoder", e)
             stop()
         }
     }
 
-    fun encodeNv21(nv21: ByteArray, ptsUs: Long, onBytesEncoded: ((Int) -> Unit)? = null) {
-        val codec = mediaCodec ?: return
-        if (!isRunning) return
+    fun encodeImage(image: ImageProxy, ptsUs: Long): EncodeResult {
+        val codec = mediaCodec ?: return EncodeResult.ERROR
+        if (!isRunning) return EncodeResult.ERROR
+        if (framesInFlight.get() >= MAX_FRAMES_IN_FLIGHT) return EncodeResult.QUEUE_FULL
 
-        try {
-            val inputIndex = codec.dequeueInputBuffer(10_000L)
-            if (inputIndex >= 0) {
-                val inputBuffer = codec.getInputBuffer(inputIndex)
-                if (inputBuffer != null) {
-                    inputBuffer.clear()
-                    val nv12 = nv21ToNv12(nv21, width, height)
-                    val sizeToCopy = minOf(nv12.size, inputBuffer.remaining())
-                    inputBuffer.put(nv12, 0, sizeToCopy)
-                    codec.queueInputBuffer(inputIndex, 0, sizeToCopy, ptsUs, 0)
+        return try {
+            val inputIndex = codec.dequeueInputBuffer(0L)
+            if (inputIndex < 0) return EncodeResult.BUSY
+
+            if (flexibleInput) {
+                val inputImage = codec.getInputImage(inputIndex)
+                if (inputImage == null) return EncodeResult.BUSY
+                val srcPlanes = image.planes
+                val dstPlanes = inputImage.planes
+                val planeCount = minOf(srcPlanes.size, dstPlanes.size, 3)
+                for (i in 0 until planeCount) {
+                    val divisor = if (i == 0) 1 else 2
+                    copyYuvPlane(
+                        srcPlanes[i].buffer,
+                        srcPlanes[i].rowStride,
+                        srcPlanes[i].pixelStride,
+                        dstPlanes[i].buffer,
+                        dstPlanes[i].rowStride,
+                        dstPlanes[i].pixelStride,
+                        image.width / divisor,
+                        image.height / divisor,
+                    )
                 }
-            }
-
-            val bufferInfo = MediaCodec.BufferInfo()
-            var outputIndex = codec.dequeueOutputBuffer(bufferInfo, 0L)
-            while (outputIndex >= 0) {
-                val outputBuffer = codec.getOutputBuffer(outputIndex)
-                if (outputBuffer != null && bufferInfo.size > 0) {
-                    outputBuffer.position(bufferInfo.offset)
-                    outputBuffer.limit(bufferInfo.offset + bufferInfo.size)
-                    val outData = ByteArray(bufferInfo.size)
-                    outputBuffer.get(outData)
-
-                    val isConfig = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
-                    val isKeyFrame = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
-
-                    if (isConfig) {
-                        spsPpsData = outData
-                        onOutputNal(outData, true)
-                    } else {
-                        onBytesEncoded?.invoke(outData.size)
-                        onOutputNal(outData, isKeyFrame)
+                codec.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0)
+            } else {
+                val inputBuffer = codec.getInputBuffer(inputIndex) ?: return EncodeResult.BUSY
+                val lumaSize = width * height
+                val required = lumaSize * 3 / 2
+                inputBuffer.clear()
+                if (inputBuffer.remaining() < required) return EncodeResult.BUSY
+                val y = image.planes[0]
+                val u = image.planes[1]
+                val v = image.planes[2]
+                copyYuvPlane(
+                    y.buffer, y.rowStride, y.pixelStride,
+                    inputBuffer, width, 1,
+                    image.width, image.height
+                )
+                val uvHeight = image.height / 2
+                val uvWidth = image.width / 2
+                for (row in 0 until uvHeight) {
+                    val uRow = row * u.rowStride
+                    val vRow = row * v.rowStride
+                    val dstRow = lumaSize + row * width
+                    for (col in 0 until uvWidth) {
+                        val uIdx = uRow + col * u.pixelStride
+                        val vIdx = vRow + col * v.pixelStride
+                        val uVal = if (uIdx >= u.buffer.position() && uIdx < u.buffer.limit()) u.buffer.get(uIdx) else 128.toByte()
+                        val vVal = if (vIdx >= v.buffer.position() && vIdx < v.buffer.limit()) v.buffer.get(vIdx) else 128.toByte()
+                        inputBuffer.put(dstRow + col * 2, uVal)
+                        inputBuffer.put(dstRow + col * 2 + 1, vVal)
                     }
                 }
-                codec.releaseOutputBuffer(outputIndex, false)
-                outputIndex = codec.dequeueOutputBuffer(bufferInfo, 0L)
+                codec.queueInputBuffer(inputIndex, 0, required, ptsUs, 0)
             }
+            framesInFlight.incrementAndGet()
+            EncodeResult.ACCEPTED
         } catch (e: Exception) {
             Log.e("H264Encoder", "Encoding error", e)
+            EncodeResult.ERROR
+        }
+    }
+
+    fun requestKeyframe() {
+        val codec = mediaCodec ?: return
+        if (!isRunning) return
+        try {
+            codec.setParameters(Bundle().apply {
+                putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+            })
+        } catch (e: Exception) {
+            Log.w("H264Encoder", "Could not request keyframe", e)
+        }
+    }
+
+    private fun drainOutput(codec: MediaCodec) {
+        val info = MediaCodec.BufferInfo()
+        while (isRunning) {
+            try {
+                when (val index = codec.dequeueOutputBuffer(info, 10_000L)) {
+                    MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
+                    MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> Log.d("H264Encoder", "Output format changed: ${codec.outputFormat}")
+                    MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED -> Unit
+                    else -> {
+                        if (index >= 0) {
+                            val outputBuffer = codec.getOutputBuffer(index)
+                            if (outputBuffer != null && info.size > 0) {
+                                outputBuffer.position(info.offset)
+                                outputBuffer.limit(info.offset + info.size)
+                                val data = ByteArray(info.size)
+                                outputBuffer.get(data)
+                                val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                                val isKeyFrame = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                                if (isConfig) {
+                                    spsPpsData = data
+                                    onOutputNal(data, true)
+                                } else {
+                                    framesInFlight.updateAndGet { (it - 1).coerceAtLeast(0) }
+                                    onBytesEncoded?.invoke(data.size)
+                                    onOutputNal(data, isKeyFrame)
+                                }
+                            }
+                            codec.releaseOutputBuffer(index, false)
+                            if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                if (isRunning) {
+                    Log.e("H264Encoder", "Output drain error", e)
+                }
+                break
+            }
         }
     }
 
     fun stop() {
         isRunning = false
+        framesInFlight.set(0)
         try {
             mediaCodec?.stop()
             mediaCodec?.release()
@@ -867,19 +1384,6 @@ class HardwareH264Encoder(
         } finally {
             mediaCodec = null
         }
-    }
-
-    private fun nv21ToNv12(nv21: ByteArray, width: Int, height: Int): ByteArray {
-        val size = width * height
-        val nv12 = getOrAllocateNv12(nv21.size)
-        System.arraycopy(nv21, 0, nv12, 0, minOf(size, nv21.size))
-        var i = size
-        val maxLen = nv21.size - 1
-        while (i < maxLen) {
-            nv12[i] = nv21[i + 1]
-            nv12[i + 1] = nv21[i]
-            i += 2
-        }
-        return nv12
+        outputExecutor.shutdownNow()
     }
 }

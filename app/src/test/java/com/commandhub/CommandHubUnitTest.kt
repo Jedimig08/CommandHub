@@ -5,13 +5,26 @@ import com.commandhub.data.PrivacyState
 import com.commandhub.data.evaluateAccess
 import com.commandhub.server.routes.CameraControlResponse
 import com.commandhub.server.routes.SensorReadingResponse
+import com.commandhub.server.routes.collectIntoBoundedQueue
+import com.commandhub.viewmodel.CameraCapabilities
 import com.commandhub.viewmodel.CameraStats
+import com.commandhub.viewmodel.FpsRange
+import com.commandhub.viewmodel.copyYuvPlane
+import com.commandhub.viewmodel.resolveAnalysisSize
+import com.commandhub.viewmodel.selectAeFpsRange
+import com.commandhub.viewmodel.supportsCamera2SurfacePath
+import com.commandhub.viewmodel.FrameRateRangeForSize
+import com.commandhub.viewmodel.H264EncoderCapabilities
 import com.commandhub.viewmodel.HardwareTelemetry
 import com.commandhub.viewmodel.ImuData
 import com.commandhub.viewmodel.Resolution
 import com.commandhub.viewmodel.SensorData
+import com.commandhub.viewmodel.SizeRateSupport
+import com.commandhub.viewmodel.YuvOutputSize
 import kotlinx.serialization.json.Json
+import java.nio.ByteBuffer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -26,6 +39,11 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
 import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
 class CommandHubUnitTest {
@@ -59,6 +77,106 @@ class CommandHubUnitTest {
         val decoded = Json.decodeFromString<CameraStats>(jsonString)
         assertEquals(stats.activeCameraId, decoded.activeCameraId)
         assertEquals(stats.currentFps, decoded.currentFps, 0.01f)
+    }
+
+    @Test
+    fun testCameraStatsFpsDiagnosticsSerialization() {
+        val stats = CameraStats(
+            analyzedResolution = "2400x1080",
+            selectedFpsRange = "30-30",
+            targetFpsApplied = false,
+            analyzerFps = 29.5f,
+            encodedFps = 24.2f,
+            throttleDrops = 3L,
+            encoderBusyDrops = 2L,
+            queueDrops = 1L,
+        )
+
+        val json = Json.encodeToString(stats)
+        assertTrue(json.contains("\"analyzedResolution\":\"2400x1080\""))
+        assertTrue(json.contains("\"selectedFpsRange\":\"30-30\""))
+
+        val decoded = Json.decodeFromString<CameraStats>(json)
+        assertEquals(29.5f, decoded.analyzerFps, 0.01f)
+        assertEquals(24.2f, decoded.encodedFps, 0.01f)
+        assertEquals(3L, decoded.throttleDrops)
+        assertEquals(2L, decoded.encoderBusyDrops)
+        assertEquals(1L, decoded.queueDrops)
+        assertFalse(decoded.targetFpsApplied)
+    }
+
+    @Test
+    fun testSelectAeFpsRange() {
+        val ranges = listOf(FpsRange(15, 15), FpsRange(24, 24), FpsRange(7, 30), FpsRange(30, 30))
+
+        assertEquals(30, selectAeFpsRange(ranges, 30)?.upper)
+        assertEquals(30, selectAeFpsRange(ranges, 30)?.lower)
+        assertEquals(24, selectAeFpsRange(ranges, 24)?.upper)
+        assertEquals(7, selectAeFpsRange(ranges, 10)?.lower)
+        assertEquals(30, selectAeFpsRange(ranges, 60)?.upper)
+        assertNull(selectAeFpsRange(emptyList(), 30))
+    }
+
+    @Test
+    fun testResolveAnalysisSize() {
+        val supported = listOf(Resolution(4000, 3000), Resolution(1920, 1440), Resolution(2400, 1080))
+
+        assertEquals(Resolution(2400, 1080), resolveAnalysisSize(supported, 2400, 1080))
+        assertEquals(Resolution(1920, 1440), resolveAnalysisSize(supported, 1920, 1440))
+        assertEquals(Resolution(640, 480), resolveAnalysisSize(listOf(Resolution(640, 480), Resolution(1920, 1440)), 1000, 1000))
+        assertEquals(Resolution(480, 640), resolveAnalysisSize(listOf(Resolution(640, 480), Resolution(480, 640)), 480, 640))
+        assertEquals(Resolution(123, 456), resolveAnalysisSize(emptyList(), 123, 456))
+    }
+
+    @Test
+    fun testSupportsCamera2SurfacePath() {
+        val caps = CameraCapabilities(
+            deviceManufacturer = "samsung",
+            deviceModel = "SM-G781B",
+            cameraId = "2",
+            facing = "Back",
+            type = "UltraWide",
+            yuvOutputSizes = listOf(
+                YuvOutputSize(1920, 1440, 33_333_333L),
+                YuvOutputSize(3840, 2160, 33_333_333L),
+            ),
+            aeAvailableFpsRanges = listOf(FpsRange(30, 30)),
+            h264Encoders = listOf(
+                H264EncoderCapabilities(
+                    name = "OMX.qcom.video.encoder.avc",
+                    sizeAndRateSupport = listOf(SizeRateSupport(3840, 2160, 30, true)),
+                )
+            ),
+        )
+
+        assertTrue(supportsCamera2SurfacePath(caps, 3840, 2160, 30))
+        assertFalse(supportsCamera2SurfacePath(caps, 1920, 1440, 30))
+        assertFalse(supportsCamera2SurfacePath(caps, 960, 720, 30))
+        assertFalse(supportsCamera2SurfacePath(caps, 3840, 2160, 60))
+    }
+
+    @Test
+    fun testCopyYuvPlaneWithPaddedStride() {
+        val src = ByteBuffer.wrap(byteArrayOf(1, 2, 77, 77, 3, 4, 77, 77))
+        val dst = ByteBuffer.allocate(4)
+        copyYuvPlane(src, srcRowStride = 4, srcPixelStride = 1, dst, dstRowStride = 2, dstPixelStride = 1, width = 2, height = 2)
+        assertEquals(listOf<Byte>(1, 2, 3, 4), dst.array().toList())
+    }
+
+    @Test
+    fun testCopyYuvPlaneInterleavedToPlanar() {
+        val src = ByteBuffer.wrap(byteArrayOf(10, 99, 20, 99))
+        val dst = ByteBuffer.allocate(2)
+        copyYuvPlane(src, srcRowStride = 4, srcPixelStride = 2, dst, dstRowStride = 2, dstPixelStride = 1, width = 2, height = 1)
+        assertEquals(listOf<Byte>(10, 20), dst.array().toList())
+    }
+
+    @Test
+    fun testCopyYuvPlanePlanarToSemiPlanar() {
+        val src = ByteBuffer.wrap(byteArrayOf(10, 20))
+        val dst = ByteBuffer.allocate(6)
+        copyYuvPlane(src, srcRowStride = 2, srcPixelStride = 1, dst, dstRowStride = 4, dstPixelStride = 2, width = 2, height = 1)
+        assertEquals(listOf<Byte>(10, 0, 20, 0, 0, 0), dst.array().toList())
     }
 
     @Test
@@ -290,6 +408,98 @@ class CommandHubUnitTest {
         val decoded = jsonFormat.decodeFromString<com.commandhub.server.routes.CapabilitiesResponse>(json)
         assertTrue(decoded.cameraAvailable)
         assertTrue(decoded.bluetoothAvailable)
+    }
+
+    @Test
+    fun testCameraCapabilitiesSerialization() {
+        val caps = CameraCapabilities(
+            deviceManufacturer = "Google",
+            deviceModel = "Pixel",
+            cameraId = "2",
+            facing = "Back",
+            type = "Wide",
+            yuvOutputSizes = listOf(YuvOutputSize(1920, 1440, 33_333_333L)),
+            aeAvailableFpsRanges = listOf(FpsRange(15, 30)),
+            h264Encoders = listOf(
+                H264EncoderCapabilities(
+                    name = "OMX.google.h264.encoder",
+                    sizeAndRateSupport = listOf(SizeRateSupport(1920, 1440, 30, true)),
+                    supportedFrameRates = listOf(FrameRateRangeForSize(1920, 1440, 15.0, 30.0)),
+                )
+            ),
+            activePipeline = "h264",
+            analyzedResolution = "1920x1440",
+        )
+
+        val json = Json.encodeToString(caps)
+        assertTrue(json.contains("\"cameraId\":\"2\""))
+        assertTrue(json.contains("\"minFrameDurationNs\":33333333"))
+        assertTrue(json.contains("\"activePipeline\":\"h264\""))
+
+        val decoded = Json.decodeFromString<CameraCapabilities>(json)
+        assertEquals("Pixel", decoded.deviceModel)
+        assertEquals(33_333_333L, decoded.yuvOutputSizes[0].minFrameDurationNs)
+        assertEquals(30, decoded.aeAvailableFpsRanges[0].upper)
+        assertTrue(decoded.h264Encoders[0].sizeAndRateSupport[0].supported)
+        assertEquals(30.0, decoded.h264Encoders[0].supportedFrameRates[0].maxFps, 0.01)
+    }
+
+    @Test
+    fun testCollectIntoBoundedQueueOverflow() {
+        runBlocking<Unit> {
+            val source = MutableSharedFlow<Int>(
+                extraBufferCapacity = 64,
+                onBufferOverflow = BufferOverflow.DROP_OLDEST,
+            )
+            val delivered = mutableListOf<Int>()
+            var overflowCount = 0
+
+            val job = launch {
+                source.collectIntoBoundedQueue(capacity = 2, onOverflow = { overflowCount++ }) { item ->
+                    delay(50L)
+                    delivered.add(item)
+                }
+            }
+            delay(50L)
+            repeat(20) { source.tryEmit(it) }
+            delay(300L)
+            job.cancel()
+
+            assertTrue("overflow callback must fire for slow viewers", overflowCount > 0)
+            assertTrue("delivery must stay bounded", delivered.size < 20)
+        }
+    }
+
+    @Test
+    fun testKtorCameraCapabilitiesEndpoint() {
+        runBlocking<Unit> {
+            testApplication {
+                application {
+                    install(ContentNegotiation) {
+                        json()
+                    }
+                    routing {
+                        get("/api/camera/capabilities") {
+                            val cameraId = call.request.queryParameters["cameraId"] ?: "0"
+                            call.respond(
+                                CameraCapabilities(
+                                    deviceManufacturer = "Google",
+                                    deviceModel = "Pixel",
+                                    cameraId = cameraId,
+                                    facing = "Back",
+                                    type = "Wide",
+                                )
+                            )
+                        }
+                    }
+                }
+                val response = client.get("/api/camera/capabilities?cameraId=2")
+                assertEquals(HttpStatusCode.OK, response.status)
+                val body = response.bodyAsText()
+                assertTrue(body.contains("\"cameraId\":\"2\""))
+                assertTrue(body.contains("\"deviceModel\":\"Pixel\""))
+            }
+        }
     }
 
     @Test

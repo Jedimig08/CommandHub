@@ -19,8 +19,14 @@ import io.ktor.utils.io.writeStringUtf8
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.close
 import io.ktor.websocket.Frame
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.serialization.Serializable
@@ -61,6 +67,32 @@ private suspend fun ByteWriteChannel.streamCamera(
         }
     } catch (_: Exception) {
         // Client disconnected
+    }
+}
+
+internal suspend fun <T> Flow<T>.collectIntoBoundedQueue(
+    capacity: Int = 32,
+    onOverflow: suspend () -> Unit,
+    onItem: suspend (T) -> Unit,
+) = coroutineScope {
+    val queue = Channel<T>(capacity)
+    val collector = launch {
+        collect { item ->
+            if (!queue.trySend(item).isSuccess) {
+                onOverflow()
+                cancel()
+            }
+        }
+    }
+    try {
+        while (true) {
+            val result = queue.receiveCatching()
+            if (result.isClosed) break
+            val item = result.getOrNull() ?: continue
+            onItem(item)
+        }
+    } finally {
+        collector.cancel()
     }
 }
 
@@ -187,22 +219,28 @@ fun Route.configureCameraRoutes(
         val flow = cameraManager.getH264Flow(cameraId, width, height, fpsParam, bitrateParam)
 
         try {
+            cameraManager.requestH264Keyframe()
             var spsPps = cameraManager.getH264SpsPps()
-            if (spsPps == null) {
-                var attempts = 0
-                while (spsPps == null && attempts < 20) {
-                    kotlinx.coroutines.delay(50L)
-                    spsPps = cameraManager.getH264SpsPps()
-                    attempts++
-                }
+            var attempts = 0
+            while (spsPps == null && attempts < 20) {
+                delay(50L)
+                spsPps = cameraManager.getH264SpsPps()
+                attempts++
+                if (attempts % 4 == 0) cameraManager.requestH264Keyframe()
             }
+            cameraManager.requestH264Keyframe()
             spsPps?.let {
                 try {
                     send(Frame.Binary(fin = true, data = it))
                 } catch (_: Exception) {}
             }
 
-            flow.conflate().collect { nalBytes ->
+            flow.collectIntoBoundedQueue(
+                capacity = 32,
+                onOverflow = {
+                    close(CloseReason(CloseReason.Codes.GOING_AWAY, "Viewer cannot keep up"))
+                },
+            ) { nalBytes ->
                 cameraManager.touchViewer(viewerId)
                 withTimeout(5000L) { send(Frame.Binary(fin = true, data = nalBytes)) }
             }
@@ -283,6 +321,16 @@ fun Route.configureCameraRoutes(
 
     get("/api/camera/stats") {
         call.respond(cameraManager.getCameraStats())
+    }
+
+    get("/api/camera/capabilities") {
+        val cameraId = call.request.queryParameters["cameraId"] ?: "0"
+        val capabilities = cameraManager.getCameraCapabilities(cameraId)
+        if (capabilities == null) {
+            call.respond(HttpStatusCode.NotFound, ErrorResponse("Camera $cameraId not found"))
+        } else {
+            call.respond(capabilities)
+        }
     }
 
     post("/api/camera/control") {

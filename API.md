@@ -237,6 +237,20 @@ Returns real-time camera streaming performance metrics (current FPS, bitrate, dr
 
 **Response:** `200 application/json` — [`CameraStats`](#camerastats).
 
+### `GET /api/camera/capabilities`
+
+Device-driven camera and codec capability probe. Query parameters:
+
+- `cameraId`: camera ID, including logical/physical IDs such as `2:1` (default `0`)
+
+Reports the device model, the camera's supported YUV output sizes with their minimum
+frame durations, available auto-exposure FPS ranges, H.264 encoder size/rate support,
+and the currently active pipeline and analyzed resolution. This is used to decide
+which resolutions/rates a device can actually sustain instead of assuming them.
+
+**Response:** `200 application/json` — [`CameraCapabilities`](#cameracapabilities).
+`404 application/json` — `{"error": "..."}` when the camera ID is invalid.
+
 ### `POST /api/camera/control`
 
 Remote camera control endpoint. Accepts query parameters:
@@ -365,11 +379,20 @@ and by non-loopback access in `LOCAL_ONLY`/`OFFLINE` modes.
 | Field | Type | Description |
 |---|---|---|
 | `activeCameraId` | string? | Camera currently streaming |
-| `resolution` | string? | Current `WxH` |
+| `resolution` | string? | Requested `WxH` |
+| `analyzedResolution` | string? | Actual `WxH` delivered by the analyzer |
+| `h264Pipeline` | string | `camerax` or `camera2-surface` |
 | `targetFps` | int | Requested FPS |
-| `currentFps` | float | Actual measured FPS |
+| `selectedFpsRange` | string? | Applied `CONTROL_AE_TARGET_FPS_RANGE` (`lower-upper`) |
+| `targetFpsApplied` | bool | Whether the AE FPS range was applied |
+| `currentFps` | float | Actual measured output FPS |
+| `analyzerFps` | float | Frames delivered by the analyzer per second |
+| `encodedFps` | float | Frames encoded per second |
 | `totalFramesCaptured` | long | Frames captured |
-| `totalFramesDropped` | long | Dropped frames |
+| `totalFramesDropped` | long | Total dropped frames |
+| `throttleDrops` | long | Drops from frame-rate throttling |
+| `encoderBusyDrops` | long | Drops while the encoder was busy |
+| `queueDrops` | long | Drops from bounded flow/queue overflow |
 | `totalBytesStreamed` | long | Bytes sent to viewers |
 | `bitrateBps` | long | Throughput in bits per second |
 | `activeViewers` | int | Active stream subscriber count |
@@ -378,6 +401,50 @@ and by non-loopback access in `LOCAL_ONLY`/`OFFLINE` modes.
 | `exposureIndex` | int | Current exposure compensation |
 | `minExposureIndex`, `maxExposureIndex` | int | Exposure range |
 | `torchEnabled` | bool | Torch state |
+
+### `CameraCapabilities`
+| Field | Type | Description |
+|---|---|---|
+| `deviceManufacturer`, `deviceModel` | string | `Build.MANUFACTURER` / `Build.MODEL` |
+| `cameraId` | string | Probed camera ID |
+| `facing` | string | Front/back/external |
+| `type` | string | UltraWide/Wide/Telephoto inferred from focal length |
+| `yuvOutputSizes` | array | [`YuvOutputSize`](#yuvoutputsize) entries |
+| `aeAvailableFpsRanges` | array | [`FpsRange`](#fpsrange) entries |
+| `h264Encoders` | array | [`H264EncoderCapabilities`](#h264encodercapabilities) entries |
+| `activePipeline` | string | `idle`, `jpeg`, or `h264` |
+| `analyzedResolution` | string? | Actual `WxH` delivered by the analyzer when streaming |
+
+### `YuvOutputSize`
+| Field | Type | Description |
+|---|---|---|
+| `width`, `height` | int | Supported `YUV_420_888` output size |
+| `minFrameDurationNs` | long | `getOutputMinFrameDuration` in nanoseconds (`0` if unavailable) |
+
+### `FpsRange`
+| Field | Type | Description |
+|---|---|---|
+| `lower`, `upper` | int | Supported AE target FPS range |
+
+### `H264EncoderCapabilities`
+| Field | Type | Description |
+|---|---|---|
+| `name` | string | MediaCodec encoder name |
+| `sizeAndRateSupport` | array | [`SizeRateSupport`](#sizeratesupport) entries |
+| `supportedFrameRates` | array | [`FrameRateRangeForSize`](#frameraterangeforsize) entries |
+
+### `SizeRateSupport`
+| Field | Type | Description |
+|---|---|---|
+| `width`, `height` | int | Probed size |
+| `fps` | int | Probed frame rate (15, 30, or 60) |
+| `supported` | bool | `areSizeAndRateSupported` result |
+
+### `FrameRateRangeForSize`
+| Field | Type | Description |
+|---|---|---|
+| `width`, `height` | int | Probed size |
+| `minFps`, `maxFps` | double | `getSupportedFrameRatesFor` range |
 
 ### `CameraControlResponse`
 | Field | Type | Description |
@@ -431,6 +498,7 @@ and by non-loopback access in `LOCAL_ONLY`/`OFFLINE` modes.
 | Status | Meaning |
 |---|---|
 | `400 Bad Request` | Malformed JSON body or missing/invalid parameter |
+| `404 Not Found` | Unknown camera ID (`/api/camera/capabilities`) |
 | `503 Service Unavailable` | Camera provider not ready (`/api/cameras`) |
 | WebSocket close | Missing/invalid path parameter or client disconnect |
 
