@@ -204,23 +204,23 @@ class CameraManager(private val context: Context) {
     private val encodeOutputStream = ByteArrayOutputStream(256 * 1024)
     private val cameraFlows = ConcurrentHashMap<String, MutableSharedFlow<ByteArray>>()
     private val h264Flows = ConcurrentHashMap<String, MutableSharedFlow<ByteArray>>()
-    private var h264Encoder: HardwareH264Encoder? = null
-    private var camera2Pipeline: Camera2H264Pipeline? = null
+    @Volatile private var h264Encoder: HardwareH264Encoder? = null
+    @Volatile private var camera2Pipeline: Camera2H264Pipeline? = null
     @Volatile private var activeH264Pipeline: String = "camerax"
-    private var activeH264Config: String? = null
+    @Volatile private var activeH264Config: String? = null
     private var lastLifecycleOwner: LifecycleOwner? = null
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var activeCameraId: String? = null
-    private var activeResolution: Resolution? = null
+    @Volatile private var activeCameraId: String? = null
+    @Volatile private var activeResolution: Resolution? = null
     @Volatile private var activeAnalyzedResolution: Resolution? = null
-    private var activeFps: Int = 30
+    @Volatile private var activeFps: Int = 30
     @Volatile private var selectedFpsRange: String? = null
     @Volatile private var targetFpsApplied: Boolean = true
     @Volatile private var targetFpsControlEnabled: Boolean = true
     private var activeGrayscale: Boolean = false
     private var activeQuality: Int = 50
     private var lastFrameTimeMs: Long = 0L
-    private var boundCamera: Camera? = null
+    @Volatile private var boundCamera: Camera? = null
     private var isFlashlightOn = false
 
     private var totalFramesCaptured = 0L
@@ -1263,9 +1263,8 @@ class HardwareH264Encoder(
             val inputIndex = codec.dequeueInputBuffer(0L)
             if (inputIndex < 0) return EncodeResult.BUSY
 
-            if (flexibleInput) {
-                val inputImage = codec.getInputImage(inputIndex)
-                if (inputImage == null) return EncodeResult.BUSY
+            val inputImage = if (flexibleInput) codec.getInputImage(inputIndex) else null
+            if (inputImage != null) {
                 val srcPlanes = image.planes
                 val dstPlanes = inputImage.planes
                 val planeCount = minOf(srcPlanes.size, dstPlanes.size, 3)
@@ -1284,6 +1283,10 @@ class HardwareH264Encoder(
                 }
                 codec.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0)
             } else {
+                if (flexibleInput) {
+                    Log.w("H264Encoder", "getInputImage() unavailable; switching to semi-planar fallback")
+                    flexibleInput = false
+                }
                 val inputBuffer = codec.getInputBuffer(inputIndex) ?: return EncodeResult.BUSY
                 val lumaSize = width * height
                 val required = lumaSize * 3 / 2
