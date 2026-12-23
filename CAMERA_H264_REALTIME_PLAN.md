@@ -102,6 +102,43 @@ was dark during this session and color correctness could not be confirmed visual
 Occasional transient HTTP 500 responses were seen under concurrent WebSocket + HTTP
 load with no exception logged by the app; worth a follow-up investigation.
 
+## CPU-copy optimization results (2026-12-23)
+
+Follow-up to the Phase 5 run after hoisting the Y/UV scratch buffers into
+`HardwareH264Encoder` and switching to bulk `ByteBuffer` block copies with
+`interleaveUvBlocks` (no per-frame allocations). Same device/method as above.
+
+| Requested | Decoded before | Decoded after |
+|---|---|---|
+| `640x480` | 16.3 | 15.6 |
+| `960x720` | 17.8 | 17.5 |
+| `1920x1080` | 18.0 | 19.1 |
+| `1920x1440` | 22.7 | 18.7 |
+| `2400x1080` | 23.1 | 19.1 |
+| `3840x2160` | 7.8 | 17.8 |
+| `4000x3000` | 5.2 | 18.4 |
+
+`avgCopyUs` telemetry shows the copy is now ~3 ms at `960x720` and ~9–17 ms at
+4K — no longer the primary bottleneck at low/mid sizes. High-res modes improved
+~2–3.5x. Color correctness was verified with the device torch enabled: decoded
+H.264 frames showed neutral BGR means (~31/31/32) with no channel swap; the normal
+sweep remains black because the lens is dark in this environment.
+
+A/B checks on the remaining ~20fps ceiling:
+- Requested bitrate 2 Mbps vs 8 Mbps made no difference (~17.5 vs 17.4 at `960x720`,
+  ~17.8 vs 17.9 at `4000x3000`), so the encoder is not bitrate-bound.
+- Requesting `60fps` selects AE range `7-30` and *lowers* cadence to ~16.6fps;
+  the fixed `30-30` AE range performs best at ~21–22fps cadence. Camera AE ranges
+  top out at 30fps, so 60fps unsupported is a hardware limit.
+- Producer `encodedFps` (~16–19) matches receiver `ws_fps` (~17), so delivery is
+  not the limiter. Remaining gap to 24fps is the camera/OMX encoder throughput on
+  this device, not CPU copy or network.
+
+Next candidate for high-res realtime: enumerate AVC encoders that advertise
+`COLOR_FormatSurface` and instantiate via `createByCodecName` for
+`Camera2H264Pipeline` (currently `createEncoderByType` picks
+`OMX.qcom.video.encoder.avc`, whose `createInputSurface()` throws).
+
 ## Root causes still open
 
 1. `ImageAnalysis.Builder.setTargetFps(fps)` is not used in `startH264Camera()`. `CONTROL_AE_TARGET_FPS_RANGE` controls auto-exposure and is currently set as `Range(fps, maxOf(fps, 30))`, which is wrong for `fps > 30` and does not guarantee the analyzer frame rate.

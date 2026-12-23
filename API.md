@@ -388,6 +388,7 @@ and by non-loopback access in `LOCAL_ONLY`/`OFFLINE` modes.
 | `currentFps` | float | Actual measured output FPS |
 | `analyzerFps` | float | Frames delivered by the analyzer per second |
 | `encodedFps` | float | Frames encoded per second |
+| `avgCopyUs` | float | Average YUV→NV12 copy duration in microseconds |
 | `totalFramesCaptured` | long | Frames captured |
 | `totalFramesDropped` | long | Total dropped frames |
 | `throttleDrops` | long | Drops from frame-rate throttling |

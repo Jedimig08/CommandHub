@@ -10,6 +10,7 @@ import com.commandhub.viewmodel.CameraCapabilities
 import com.commandhub.viewmodel.CameraStats
 import com.commandhub.viewmodel.FpsRange
 import com.commandhub.viewmodel.copyYuvPlane
+import com.commandhub.viewmodel.interleaveUvBlocks
 import com.commandhub.viewmodel.resolveAnalysisSize
 import com.commandhub.viewmodel.selectAeFpsRange
 import com.commandhub.viewmodel.supportsCamera2SurfacePath
@@ -103,6 +104,7 @@ class CommandHubUnitTest {
         assertEquals(2L, decoded.encoderBusyDrops)
         assertEquals(1L, decoded.queueDrops)
         assertFalse(decoded.targetFpsApplied)
+        assertEquals(0f, decoded.avgCopyUs, 0.01f)
     }
 
     @Test
@@ -169,6 +171,26 @@ class CommandHubUnitTest {
         val dst = ByteBuffer.allocate(2)
         copyYuvPlane(src, srcRowStride = 4, srcPixelStride = 2, dst, dstRowStride = 2, dstPixelStride = 1, width = 2, height = 1)
         assertEquals(listOf<Byte>(10, 20), dst.array().toList())
+    }
+
+    @Test
+    fun testInterleaveUvBlocksWithStrides() {
+        val uBlock = byteArrayOf(1, 99, 2, 99, 3, 99, 4, 99)
+        val vBlock = byteArrayOf(11, 99, 12, 99, 13, 99, 14, 99)
+        val out = ByteArray(8)
+        interleaveUvBlocks(
+            uBlock = uBlock,
+            uRowStride = 4,
+            uPixelStride = 2,
+            vBlock = vBlock,
+            vRowStride = 4,
+            vPixelStride = 2,
+            uvWidth = 2,
+            uvHeight = 2,
+            out = out,
+            outRowStride = 4,
+        )
+        assertEquals(listOf<Byte>(1, 11, 2, 12, 3, 13, 4, 14), out.toList())
     }
 
     @Test

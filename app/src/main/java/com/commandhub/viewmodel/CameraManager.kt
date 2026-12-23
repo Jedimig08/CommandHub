@@ -60,6 +60,7 @@ data class CameraStats(
     val currentFps: Float = 0f,
     val analyzerFps: Float = 0f,
     val encodedFps: Float = 0f,
+    val avgCopyUs: Float = 0f,
     val totalFramesCaptured: Long = 0L,
     val totalFramesDropped: Long = 0L,
     val throttleDrops: Long = 0L,
@@ -235,6 +236,9 @@ class CameraManager(private val context: Context) {
     private var currentCalculatedFps = 0f
     private var currentAnalyzerFps = 0f
     private var currentEncodedFps = 0f
+    private var currentAvgCopyUs = 0f
+    private var copyTimeUsSum = 0L
+    private var copyTimeCount = 0
     private var currentCalculatedBitrate = 0L
     private val viewers = ConcurrentHashMap<Long, Long>()
     private val nextViewerId = AtomicLong(0L)
@@ -306,6 +310,11 @@ class CameraManager(private val context: Context) {
         analyzerFramesInWindow++
     }
 
+    fun recordCopyTimeUs(micros: Long) {
+        copyTimeUsSum += micros
+        copyTimeCount++
+    }
+
     fun recordFrameDropped() {
         totalFramesDropped++
     }
@@ -332,11 +341,14 @@ class CameraManager(private val context: Context) {
             currentCalculatedFps = (framesInLastWindow * 1000f) / dt
             currentAnalyzerFps = (analyzerFramesInWindow * 1000f) / dt
             currentEncodedFps = (encodedFramesInWindow * 1000f) / dt
+            currentAvgCopyUs = if (copyTimeCount > 0) copyTimeUsSum.toFloat() / copyTimeCount else 0f
             currentCalculatedBitrate = (bytesInLastWindow * 8 * 1000L) / dt
             framesInLastWindow = 0
             bytesInLastWindow = 0L
             analyzerFramesInWindow = 0
             encodedFramesInWindow = 0
+            copyTimeUsSum = 0L
+            copyTimeCount = 0
             lastFpsCalcTime = now
         }
     }
@@ -393,6 +405,7 @@ class CameraManager(private val context: Context) {
             currentFps = currentCalculatedFps,
             analyzerFps = currentAnalyzerFps,
             encodedFps = currentEncodedFps,
+            avgCopyUs = currentAvgCopyUs,
             totalFramesCaptured = totalFramesCaptured,
             totalFramesDropped = totalFramesDropped,
             throttleDrops = throttleDrops,
@@ -1063,6 +1076,7 @@ class CameraManager(private val context: Context) {
             resolved.width, resolved.height, fps, bitrate,
             onOutputNal = emitNal,
             onBytesEncoded = { bytesSent -> recordFrameProcessed(bytesSent) },
+            onCopyTiming = { micros -> recordCopyTimeUs(micros) },
         )
         encoder.start()
         h264Encoder = encoder
@@ -1175,16 +1189,17 @@ internal fun copyYuvPlane(
     dstPixelStride: Int,
     width: Int,
     height: Int,
+    rowBuffer: ByteArray? = null,
 ) {
     if (srcPixelStride == 1 && dstPixelStride == 1) {
-        val rowBuffer = ByteArray(width)
+        val rowScratch = rowBuffer ?: ByteArray(width)
         for (row in 0 until height) {
             val srcRow = row * srcRowStride
             if (srcRow + width <= src.limit()) {
                 src.position(srcRow)
-                src.get(rowBuffer)
+                src.get(rowScratch)
                 dst.position(row * dstRowStride)
-                dst.put(rowBuffer)
+                dst.put(rowScratch)
             }
         }
         return
@@ -1202,6 +1217,29 @@ internal fun copyYuvPlane(
     }
 }
 
+internal fun interleaveUvBlocks(
+    uBlock: ByteArray,
+    uRowStride: Int,
+    uPixelStride: Int,
+    vBlock: ByteArray,
+    vRowStride: Int,
+    vPixelStride: Int,
+    uvWidth: Int,
+    uvHeight: Int,
+    out: ByteArray,
+    outRowStride: Int,
+) {
+    for (row in 0 until uvHeight) {
+        val uRow = row * uRowStride
+        val vRow = row * vRowStride
+        val outRow = row * outRowStride
+        for (col in 0 until uvWidth) {
+            out[outRow + col * 2] = uBlock[uRow + col * uPixelStride]
+            out[outRow + col * 2 + 1] = vBlock[vRow + col * vPixelStride]
+        }
+    }
+}
+
 @Suppress("DEPRECATION")
 class HardwareH264Encoder(
     private val width: Int,
@@ -1210,9 +1248,34 @@ class HardwareH264Encoder(
     private val bitrate: Int = 2_000_000,
     private val onOutputNal: (ByteArray, Boolean) -> Unit,
     private val onBytesEncoded: ((Int) -> Unit)? = null,
+    private val onCopyTiming: ((Long) -> Unit)? = null,
 ) {
     companion object {
         private const val MAX_FRAMES_IN_FLIGHT = 3
+    }
+
+    private data class ScratchKey(
+        val width: Int,
+        val height: Int,
+        val yRowStride: Int,
+        val yPixelStride: Int,
+        val uRowStride: Int,
+        val vRowStride: Int,
+        val uPixelStride: Int,
+        val vPixelStride: Int,
+    )
+
+    private class CopyScratch(val key: ScratchKey) {
+        val lumaSize = key.width * key.height
+        val uvWidth = key.width / 2
+        val uvHeight = key.height / 2
+        val yFast = key.yRowStride == key.width && key.yPixelStride == 1
+        val yBlock: ByteArray? = if (yFast) ByteArray(lumaSize) else null
+        val yRow = ByteArray(key.width)
+        val uBlock = ByteArray((uvHeight - 1) * key.uRowStride + (uvWidth - 1) * key.uPixelStride + 1)
+        val vBlock = ByteArray((uvHeight - 1) * key.vRowStride + (uvWidth - 1) * key.vPixelStride + 1)
+        val uvRow = ByteArray(uvWidth * 2)
+        val uvBlock = ByteArray(uvHeight * key.width)
     }
 
     private var mediaCodec: MediaCodec? = null
@@ -1222,6 +1285,7 @@ class HardwareH264Encoder(
     private val outputExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "h264-output-drain").apply { isDaemon = true }
     }
+    private var scratch: CopyScratch? = null
 
     fun getSpsPps(): ByteArray? = spsPpsData
 
@@ -1244,8 +1308,7 @@ class HardwareH264Encoder(
             isRunning = true
             Log.d(
                 "H264Encoder",
-                "Started ${width}x${height} @ ${fps}FPS (${bitrate / 1000}kbps), " +
-                    "input=YUV420SemiPlanar"
+                "Started ${width}x${height} @ ${fps}FPS (${bitrate / 1000}kbps), input=YUV420SemiPlanar"
             )
             outputExecutor.execute { drainOutput(codec) }
         } catch (e: Exception) {
@@ -1259,6 +1322,7 @@ class HardwareH264Encoder(
         if (!isRunning) return EncodeResult.ERROR
         if (framesInFlight.get() >= MAX_FRAMES_IN_FLIGHT) return EncodeResult.QUEUE_FULL
 
+        val copyStart = System.nanoTime()
         return try {
             val inputIndex = codec.dequeueInputBuffer(0L)
             if (inputIndex < 0) return EncodeResult.BUSY
@@ -1268,47 +1332,85 @@ class HardwareH264Encoder(
             val required = lumaSize * 3 / 2
             inputBuffer.clear()
             if (inputBuffer.remaining() < required) return EncodeResult.BUSY
+
             val y = image.planes[0]
             val u = image.planes[1]
             val v = image.planes[2]
-            copyYuvPlane(
-                y.buffer, y.rowStride, y.pixelStride,
-                inputBuffer, width, 1,
-                image.width, image.height
+            val key = ScratchKey(
+                image.width, image.height, y.rowStride, y.pixelStride,
+                u.rowStride, v.rowStride, u.pixelStride, v.pixelStride,
             )
-            val uvHeight = image.height / 2
-            val uvWidth = image.width / 2
-            val uvRowBuffer = ByteArray(uvWidth * 2)
-            val uRowBuffer = ByteArray(uvWidth * u.pixelStride)
-            val vRowBuffer = ByteArray(uvWidth * v.pixelStride)
-            for (row in 0 until uvHeight) {
-                val uRow = row * u.rowStride
-                val vRow = row * v.rowStride
-                if (uRow + uRowBuffer.size <= u.buffer.limit()) {
-                    u.buffer.position(uRow)
-                    u.buffer.get(uRowBuffer)
-                } else {
-                    Arrays.fill(uRowBuffer, 128.toByte())
-                }
-                if (vRow + vRowBuffer.size <= v.buffer.limit()) {
-                    v.buffer.position(vRow)
-                    v.buffer.get(vRowBuffer)
-                } else {
-                    Arrays.fill(vRowBuffer, 128.toByte())
-                }
-                for (col in 0 until uvWidth) {
-                    uvRowBuffer[col * 2] = uRowBuffer[col * u.pixelStride]
-                    uvRowBuffer[col * 2 + 1] = vRowBuffer[col * v.pixelStride]
-                }
-                inputBuffer.position(lumaSize + row * width)
-                inputBuffer.put(uvRowBuffer)
+            var localScratch = scratch
+            if (localScratch == null || localScratch.key != key) {
+                localScratch = CopyScratch(key)
+                scratch = localScratch
             }
-        codec.queueInputBuffer(inputIndex, 0, required, ptsUs, 0)
-        framesInFlight.incrementAndGet()
-        EncodeResult.ACCEPTED
-    } catch (e: Exception) {
+            copyToSemiPlanar(y, u, v, inputBuffer, lumaSize, width, localScratch)
+
+            codec.queueInputBuffer(inputIndex, 0, required, ptsUs, 0)
+            framesInFlight.incrementAndGet()
+            onCopyTiming?.invoke((System.nanoTime() - copyStart) / 1000L)
+            EncodeResult.ACCEPTED
+        } catch (e: Exception) {
             Log.e("H264Encoder", "Encoding error", e)
             EncodeResult.ERROR
+        }
+    }
+
+    private fun copyToSemiPlanar(
+        y: ImageProxy.PlaneProxy,
+        u: ImageProxy.PlaneProxy,
+        v: ImageProxy.PlaneProxy,
+        inputBuffer: ByteBuffer,
+        lumaSize: Int,
+        dstRowStride: Int,
+        scratch: CopyScratch,
+    ) {
+        val yFast = scratch.yBlock
+        if (yFast != null && y.buffer.remaining() >= lumaSize) {
+            y.buffer.get(yFast)
+            inputBuffer.put(yFast)
+        } else {
+            copyYuvPlane(
+                y.buffer, y.rowStride, y.pixelStride,
+                inputBuffer, dstRowStride, 1,
+                scratch.key.width, scratch.key.height,
+                scratch.yRow,
+            )
+        }
+
+        if (u.buffer.remaining() >= scratch.uBlock.size && v.buffer.remaining() >= scratch.vBlock.size) {
+            u.buffer.get(scratch.uBlock)
+            v.buffer.get(scratch.vBlock)
+            interleaveUvBlocks(
+                scratch.uBlock, scratch.key.uRowStride, scratch.key.uPixelStride,
+                scratch.vBlock, scratch.key.vRowStride, scratch.key.vPixelStride,
+                scratch.uvWidth, scratch.uvHeight,
+                scratch.uvBlock, dstRowStride,
+            )
+            inputBuffer.position(lumaSize)
+            inputBuffer.put(scratch.uvBlock)
+        } else {
+            for (row in 0 until scratch.uvHeight) {
+                val uRow = row * u.rowStride
+                val vRow = row * v.rowStride
+                if (uRow + scratch.uvRow.size <= u.buffer.limit()) {
+                    u.buffer.position(uRow)
+                    u.buffer.get(scratch.uvRow)
+                } else {
+                    Arrays.fill(scratch.uvRow, 128.toByte())
+                }
+                for (col in 0 until scratch.uvWidth) {
+                    val vIdx = vRow + col * v.pixelStride
+                    scratch.uvRow[col * 2 + 1] = if (vIdx >= v.buffer.position() && vIdx < v.buffer.limit()) {
+                        v.buffer.get(vIdx)
+                    } else {
+                        128.toByte()
+                    }
+                }
+                inputBuffer.position(lumaSize + row * dstRowStride)
+                inputBuffer.put(scratch.uvRow)
+            }
         }
     }
 
@@ -1368,6 +1470,7 @@ class HardwareH264Encoder(
     fun stop() {
         isRunning = false
         framesInFlight.set(0)
+        scratch = null
         try {
             mediaCodec?.stop()
             mediaCodec?.release()
