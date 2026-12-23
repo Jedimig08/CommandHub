@@ -433,6 +433,7 @@ and by non-loopback access in `LOCAL_ONLY`/`OFFLINE` modes.
 | `name` | string | MediaCodec encoder name |
 | `sizeAndRateSupport` | array | [`SizeRateSupport`](#sizeratesupport) entries |
 | `supportedFrameRates` | array | [`FrameRateRangeForSize`](#frameraterangeforsize) entries |
+| `colorFormats` | array | MediaCodec color format constants supported by the encoder |
 
 ### `SizeRateSupport`
 | Field | Type | Description |

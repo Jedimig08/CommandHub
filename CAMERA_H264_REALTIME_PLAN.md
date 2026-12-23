@@ -134,10 +134,20 @@ A/B checks on the remaining ~20fps ceiling:
   not the limiter. Remaining gap to 24fps is the camera/OMX encoder throughput on
   this device, not CPU copy or network.
 
-Next candidate for high-res realtime: enumerate AVC encoders that advertise
-`COLOR_FormatSurface` and instantiate via `createByCodecName` for
-`Camera2H264Pipeline` (currently `createEncoderByType` picks
-`OMX.qcom.video.encoder.avc`, whose `createInputSurface()` throws).
+A follow-up optimization (single bulk NV12 upload into a reused frame buffer plus a
+slightly relaxed `1000/(fps+3)` producer throttle) reached `20.7` / `23.7` / `23.9`
+decoded fps at `640x480` / `960x720` / `1920x1080` (cadence ~28.7fps) — the best
+low/mid numbers measured, meeting the ≥24fps target nearly at `960x720` and `1920x1080`.
+Later resolutions in that same sweep and subsequent runs hit Samsung camera HAL
+errors (`camxswprocess_tonemap` invalid values, `returnBufferCheckedLocked` buffer
+errors) after prolonged rapid resolution switching, so high-res stability needs a
+clean-device confirmation. No app exception or encoder failure was logged.
+
+Zero-copy input surface is ruled out on this device: all three AVC encoders
+(`OMX.qcom.video.encoder.avc`, `c2.android.avc.encoder`, `OMX.google.h264.encoder`)
+advertise `COLOR_FormatSurface` but every one throws from `createInputSurface()`
+when instantiated via `createByCodecName`. `Camera2H264Pipeline` now enumerates
+these surface-capable encoders and falls back cleanly to CameraX when none start.
 
 ## Root causes still open
 

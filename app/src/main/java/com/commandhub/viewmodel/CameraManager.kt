@@ -124,6 +124,7 @@ data class H264EncoderCapabilities(
     val name: String,
     val sizeAndRateSupport: List<SizeRateSupport> = emptyList(),
     val supportedFrameRates: List<FrameRateRangeForSize> = emptyList(),
+    val colorFormats: List<Int> = emptyList(),
 )
 
 @Serializable
@@ -786,12 +787,13 @@ class CameraManager(private val context: Context) {
                 } == true
                 if (!supportsAvc) continue
 
-                val videoCapabilities = try {
-                    info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)?.videoCapabilities
+                val avcCapabilities = try {
+                    info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
                 } catch (e: Exception) {
                     Log.w("CameraManager", "Cannot read H.264 capabilities for ${info.name}", e)
                     null
                 } ?: continue
+                val videoCapabilities = avcCapabilities.videoCapabilities ?: continue
 
                 val sizeAndRateSupport = mutableListOf<SizeRateSupport>()
                 val supportedFrameRates = mutableListOf<FrameRateRangeForSize>()
@@ -819,7 +821,14 @@ class CameraManager(private val context: Context) {
                         )
                     }
                 }
-                result.add(H264EncoderCapabilities(info.name, sizeAndRateSupport, supportedFrameRates))
+                result.add(
+                    H264EncoderCapabilities(
+                        name = info.name,
+                        sizeAndRateSupport = sizeAndRateSupport,
+                        supportedFrameRates = supportedFrameRates,
+                        colorFormats = avcCapabilities.colorFormats.toList(),
+                    )
+                )
             }
         } catch (e: Exception) {
             Log.w("CameraManager", "Failed to enumerate H.264 encoders", e)
@@ -1136,7 +1145,7 @@ class CameraManager(private val context: Context) {
                 return
             }
             val now = SystemClock.elapsedRealtime()
-            val minIntervalMs = if (targetFps > 0) 1000L / targetFps else 0L
+            val minIntervalMs = if (targetFps > 0) 1000L / (targetFps + 3) else 0L
             if (minIntervalMs > 0 && (now - lastFrameTimeMs) < minIntervalMs) {
                 imageProxy.close()
                 recordThrottleDrop()
@@ -1228,11 +1237,12 @@ internal fun interleaveUvBlocks(
     uvHeight: Int,
     out: ByteArray,
     outRowStride: Int,
+    outOffset: Int = 0,
 ) {
     for (row in 0 until uvHeight) {
         val uRow = row * uRowStride
         val vRow = row * vRowStride
-        val outRow = row * outRowStride
+        val outRow = outOffset + row * outRowStride
         for (col in 0 until uvWidth) {
             out[outRow + col * 2] = uBlock[uRow + col * uPixelStride]
             out[outRow + col * 2 + 1] = vBlock[vRow + col * vPixelStride]
@@ -1275,7 +1285,7 @@ class HardwareH264Encoder(
         val uBlock = ByteArray((uvHeight - 1) * key.uRowStride + (uvWidth - 1) * key.uPixelStride + 1)
         val vBlock = ByteArray((uvHeight - 1) * key.vRowStride + (uvWidth - 1) * key.vPixelStride + 1)
         val uvRow = ByteArray(uvWidth * 2)
-        val uvBlock = ByteArray(uvHeight * key.width)
+        val frameBlock = ByteArray(lumaSize + uvHeight * key.width)
     }
 
     private var mediaCodec: MediaCodec? = null
@@ -1366,14 +1376,16 @@ class HardwareH264Encoder(
         dstRowStride: Int,
         scratch: CopyScratch,
     ) {
+        val frameBlock = scratch.frameBlock
+        val yHeap = ByteBuffer.wrap(frameBlock, 0, lumaSize)
         val yFast = scratch.yBlock
         if (yFast != null && y.buffer.remaining() >= lumaSize) {
             y.buffer.get(yFast)
-            inputBuffer.put(yFast)
+            yHeap.put(yFast)
         } else {
             copyYuvPlane(
                 y.buffer, y.rowStride, y.pixelStride,
-                inputBuffer, dstRowStride, 1,
+                yHeap, dstRowStride, 1,
                 scratch.key.width, scratch.key.height,
                 scratch.yRow,
             )
@@ -1386,11 +1398,11 @@ class HardwareH264Encoder(
                 scratch.uBlock, scratch.key.uRowStride, scratch.key.uPixelStride,
                 scratch.vBlock, scratch.key.vRowStride, scratch.key.vPixelStride,
                 scratch.uvWidth, scratch.uvHeight,
-                scratch.uvBlock, dstRowStride,
+                frameBlock, dstRowStride, lumaSize,
             )
-            inputBuffer.position(lumaSize)
-            inputBuffer.put(scratch.uvBlock)
+            inputBuffer.put(frameBlock)
         } else {
+            inputBuffer.put(frameBlock, 0, lumaSize)
             for (row in 0 until scratch.uvHeight) {
                 val uRow = row * u.rowStride
                 val vRow = row * v.rowStride

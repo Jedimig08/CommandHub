@@ -11,6 +11,7 @@ import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.OutputConfiguration
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
 import android.os.Bundle
@@ -47,6 +48,31 @@ class Camera2H264Pipeline(
     private var requestBuilder: CaptureRequest.Builder? = null
     @Volatile private var spsPpsData: ByteArray? = null
 
+    private fun surfaceCapableEncoders(): List<String> {
+        return try {
+            MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos
+                .filter { it.isEncoder }
+                .filter { info ->
+                    info.supportedTypes?.any {
+                        it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true)
+                    } == true
+                }
+                .filter { info ->
+                    try {
+                        info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                            .colorFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
+                .map { it.name }
+                .sortedByDescending { it.contains("qcom", ignoreCase = true) || it.contains("vendor", ignoreCase = true) }
+        } catch (e: Exception) {
+            Log.w("Camera2H264Pipeline", "Failed to enumerate surface-capable encoders", e)
+            emptyList()
+        }
+    }
+
     fun getSpsPps(): ByteArray? = spsPpsData
 
     fun start(): Boolean {
@@ -62,64 +88,87 @@ class Camera2H264Pipeline(
         val logicalId = parts[0]
         val physicalId = parts.getOrNull(1)
 
-        return try {
-            val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            val surface = encoder.createInputSurface()
-            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            }
-            encoder.setCallback(object : MediaCodec.Callback() {
-                override fun onInputBufferAvailable(codec: MediaCodec, index: Int) = Unit
+        val candidates = surfaceCapableEncoders()
+        if (candidates.isEmpty()) {
+            onError("No surface-capable H.264 encoder")
+            return false
+        }
+        var encoder: MediaCodec? = null
+        var surface: Surface? = null
+        for (name in candidates) {
+            try {
+                val codec = MediaCodec.createByCodecName(name)
+                val inputSurface = codec.createInputSurface()
+                val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                    setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+                    setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                }
+                codec.setCallback(object : MediaCodec.Callback() {
+                    override fun onInputBufferAvailable(codec: MediaCodec, index: Int) = Unit
 
-                override fun onOutputBufferAvailable(
-                    codec: MediaCodec,
-                    index: Int,
-                    info: MediaCodec.BufferInfo,
-                ) {
-                    try {
-                        val buffer = codec.getOutputBuffer(index)
-                        if (buffer != null && info.size > 0) {
-                            buffer.position(info.offset)
-                            buffer.limit(info.offset + info.size)
-                            val data = ByteArray(info.size)
-                            buffer.get(data)
-                            val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
-                            val isKeyFrame = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
-                            if (isConfig) {
-                                spsPpsData = data
-                                onOutputNal(data, true)
-                            } else {
-                                onBytesEncoded?.invoke(data.size)
-                                onOutputNal(data, isKeyFrame)
+                    override fun onOutputBufferAvailable(
+                        codec: MediaCodec,
+                        index: Int,
+                        info: MediaCodec.BufferInfo,
+                    ) {
+                        try {
+                            val buffer = codec.getOutputBuffer(index)
+                            if (buffer != null && info.size > 0) {
+                                buffer.position(info.offset)
+                                buffer.limit(info.offset + info.size)
+                                val data = ByteArray(info.size)
+                                buffer.get(data)
+                                val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                                val isKeyFrame = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                                if (isConfig) {
+                                    spsPpsData = data
+                                    onOutputNal(data, true)
+                                } else {
+                                    onBytesEncoded?.invoke(data.size)
+                                    onOutputNal(data, isKeyFrame)
+                                }
+                            }
+                        } catch (e: Exception) {
+                            Log.w("Camera2H264Pipeline", "Output buffer error", e)
+                        } finally {
+                            try {
+                                codec.releaseOutputBuffer(index, false)
+                            } catch (e: Exception) {
+                                Log.w("Camera2H264Pipeline", "Release output buffer error", e)
                             }
                         }
-                    } catch (e: Exception) {
-                        Log.w("Camera2H264Pipeline", "Output buffer error", e)
-                    } finally {
-                        try {
-                            codec.releaseOutputBuffer(index, false)
-                        } catch (e: Exception) {
-                            Log.w("Camera2H264Pipeline", "Release output buffer error", e)
-                        }
                     }
-                }
 
-                override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {
-                    Log.d("Camera2H264Pipeline", "Encoder output format: $format")
-                }
+                    override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {
+                        Log.d("Camera2H264Pipeline", "Encoder output format: $format")
+                    }
 
-                override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
-                    if (running.get()) reportError("Encoder error: ${e.message}")
-                }
-            })
-            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            encoder.start()
+                    override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
+                        if (running.get()) reportError("Encoder error: ${e.message}")
+                    }
+                })
+                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                codec.start()
+                encoder = codec
+                surface = inputSurface
+                Log.d("Camera2H264Pipeline", "Using surface-capable H.264 encoder $name")
+                break
+            } catch (e: Exception) {
+                Log.w("Camera2H264Pipeline", "Encoder $name rejected surface input: ${e.message}")
+            }
+        }
+        val activeCodec = encoder
+        val activeSurface = surface
+        if (activeCodec == null || activeSurface == null) {
+            onError("All surface-capable H.264 encoders failed to start")
+            return false
+        }
 
-            codec = encoder
-            inputSurface = surface
+        return try {
+            codec = activeCodec
+            inputSurface = activeSurface
             running.set(true)
 
             manager.openCamera(logicalId, object : CameraDevice.StateCallback() {
@@ -129,7 +178,7 @@ class Camera2H264Pipeline(
                         return
                     }
                     cameraDevice = device
-                    createCaptureSession(device, surface, logicalId, physicalId)
+                    createCaptureSession(device, activeSurface, logicalId, physicalId)
                 }
 
                 override fun onDisconnected(device: CameraDevice) {
