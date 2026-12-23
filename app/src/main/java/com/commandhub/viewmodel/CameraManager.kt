@@ -23,13 +23,11 @@ import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
-import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST
 import androidx.camera.core.ImageProxy
-import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -673,9 +671,6 @@ class CameraManager(private val context: Context) {
         }
         builder.setResolutionSelector(
             ResolutionSelector.Builder()
-                .setAspectRatioStrategy(
-                    AspectRatioStrategy(AspectRatio.RATIO_DEFAULT, AspectRatioStrategy.FALLBACK_RULE_NONE)
-                )
                 .setResolutionStrategy(
                     ResolutionStrategy(Size(resolved.width, resolved.height), ResolutionStrategy.FALLBACK_RULE_NONE)
                 )
@@ -1181,6 +1176,19 @@ internal fun copyYuvPlane(
     width: Int,
     height: Int,
 ) {
+    if (srcPixelStride == 1 && dstPixelStride == 1) {
+        val rowBuffer = ByteArray(width)
+        for (row in 0 until height) {
+            val srcRow = row * srcRowStride
+            if (srcRow + width <= src.limit()) {
+                src.position(srcRow)
+                src.get(rowBuffer)
+                dst.position(row * dstRowStride)
+                dst.put(rowBuffer)
+            }
+        }
+        return
+    }
     for (row in 0 until height) {
         val srcRow = row * srcRowStride
         val dstRow = row * dstRowStride
@@ -1210,7 +1218,6 @@ class HardwareH264Encoder(
     private var mediaCodec: MediaCodec? = null
     @Volatile private var isRunning = false
     @Volatile private var spsPpsData: ByteArray? = null
-    @Volatile private var flexibleInput = false
     private val framesInFlight = AtomicInteger(0)
     private val outputExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "h264-output-drain").apply { isDaemon = true }
@@ -1222,17 +1229,10 @@ class HardwareH264Encoder(
         if (isRunning) return
         try {
             val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            val colorFormats = codec.codecInfo
-                .getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
-                .colorFormats
-            val supportsFlexible = colorFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
-            flexibleInput = supportsFlexible
-
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(
                     MediaFormat.KEY_COLOR_FORMAT,
-                    if (supportsFlexible) MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
-                    else MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
                 )
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
@@ -1245,7 +1245,7 @@ class HardwareH264Encoder(
             Log.d(
                 "H264Encoder",
                 "Started ${width}x${height} @ ${fps}FPS (${bitrate / 1000}kbps), " +
-                    "input=${if (supportsFlexible) "YUV420Flexible" else "YUV420SemiPlanar fallback"}"
+                    "input=YUV420SemiPlanar"
             )
             outputExecutor.execute { drainOutput(codec) }
         } catch (e: Exception) {
@@ -1263,63 +1263,50 @@ class HardwareH264Encoder(
             val inputIndex = codec.dequeueInputBuffer(0L)
             if (inputIndex < 0) return EncodeResult.BUSY
 
-            val inputImage = if (flexibleInput) codec.getInputImage(inputIndex) else null
-            if (inputImage != null) {
-                val srcPlanes = image.planes
-                val dstPlanes = inputImage.planes
-                val planeCount = minOf(srcPlanes.size, dstPlanes.size, 3)
-                for (i in 0 until planeCount) {
-                    val divisor = if (i == 0) 1 else 2
-                    copyYuvPlane(
-                        srcPlanes[i].buffer,
-                        srcPlanes[i].rowStride,
-                        srcPlanes[i].pixelStride,
-                        dstPlanes[i].buffer,
-                        dstPlanes[i].rowStride,
-                        dstPlanes[i].pixelStride,
-                        image.width / divisor,
-                        image.height / divisor,
-                    )
+            val inputBuffer = codec.getInputBuffer(inputIndex) ?: return EncodeResult.BUSY
+            val lumaSize = width * height
+            val required = lumaSize * 3 / 2
+            inputBuffer.clear()
+            if (inputBuffer.remaining() < required) return EncodeResult.BUSY
+            val y = image.planes[0]
+            val u = image.planes[1]
+            val v = image.planes[2]
+            copyYuvPlane(
+                y.buffer, y.rowStride, y.pixelStride,
+                inputBuffer, width, 1,
+                image.width, image.height
+            )
+            val uvHeight = image.height / 2
+            val uvWidth = image.width / 2
+            val uvRowBuffer = ByteArray(uvWidth * 2)
+            val uRowBuffer = ByteArray(uvWidth * u.pixelStride)
+            val vRowBuffer = ByteArray(uvWidth * v.pixelStride)
+            for (row in 0 until uvHeight) {
+                val uRow = row * u.rowStride
+                val vRow = row * v.rowStride
+                if (uRow + uRowBuffer.size <= u.buffer.limit()) {
+                    u.buffer.position(uRow)
+                    u.buffer.get(uRowBuffer)
+                } else {
+                    Arrays.fill(uRowBuffer, 128.toByte())
                 }
-                codec.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0)
-            } else {
-                if (flexibleInput) {
-                    Log.w("H264Encoder", "getInputImage() unavailable; switching to semi-planar fallback")
-                    flexibleInput = false
+                if (vRow + vRowBuffer.size <= v.buffer.limit()) {
+                    v.buffer.position(vRow)
+                    v.buffer.get(vRowBuffer)
+                } else {
+                    Arrays.fill(vRowBuffer, 128.toByte())
                 }
-                val inputBuffer = codec.getInputBuffer(inputIndex) ?: return EncodeResult.BUSY
-                val lumaSize = width * height
-                val required = lumaSize * 3 / 2
-                inputBuffer.clear()
-                if (inputBuffer.remaining() < required) return EncodeResult.BUSY
-                val y = image.planes[0]
-                val u = image.planes[1]
-                val v = image.planes[2]
-                copyYuvPlane(
-                    y.buffer, y.rowStride, y.pixelStride,
-                    inputBuffer, width, 1,
-                    image.width, image.height
-                )
-                val uvHeight = image.height / 2
-                val uvWidth = image.width / 2
-                for (row in 0 until uvHeight) {
-                    val uRow = row * u.rowStride
-                    val vRow = row * v.rowStride
-                    val dstRow = lumaSize + row * width
-                    for (col in 0 until uvWidth) {
-                        val uIdx = uRow + col * u.pixelStride
-                        val vIdx = vRow + col * v.pixelStride
-                        val uVal = if (uIdx >= u.buffer.position() && uIdx < u.buffer.limit()) u.buffer.get(uIdx) else 128.toByte()
-                        val vVal = if (vIdx >= v.buffer.position() && vIdx < v.buffer.limit()) v.buffer.get(vIdx) else 128.toByte()
-                        inputBuffer.put(dstRow + col * 2, uVal)
-                        inputBuffer.put(dstRow + col * 2 + 1, vVal)
-                    }
+                for (col in 0 until uvWidth) {
+                    uvRowBuffer[col * 2] = uRowBuffer[col * u.pixelStride]
+                    uvRowBuffer[col * 2 + 1] = vRowBuffer[col * v.pixelStride]
                 }
-                codec.queueInputBuffer(inputIndex, 0, required, ptsUs, 0)
+                inputBuffer.position(lumaSize + row * width)
+                inputBuffer.put(uvRowBuffer)
             }
-            framesInFlight.incrementAndGet()
-            EncodeResult.ACCEPTED
-        } catch (e: Exception) {
+        codec.queueInputBuffer(inputIndex, 0, required, ptsUs, 0)
+        framesInFlight.incrementAndGet()
+        EncodeResult.ACCEPTED
+    } catch (e: Exception) {
             Log.e("H264Encoder", "Encoding error", e)
             EncodeResult.ERROR
         }

@@ -56,6 +56,52 @@ equivalent Phase 1 work is done through a supported `CONTROL_AE_TARGET_FPS_RANGE
 selected from `CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES`, plus the existing producer
 throttle.
 
+## Phase 5 on-device results (2026-12-23)
+
+Tested on Samsung SM-G781B (camera 2), unlocked, 30fps request, 8 Mbps, current `main`
+plus the fixes listed below. Decoded/cadence from `phone_resolution_test.py`; encoded
+FPS, analyzed resolution, AE range, and drop counters from `/api/camera/stats`.
+
+| Requested | Decoded (was) | Cadence | CH encoded | Analyzed | Pipeline |
+|---|---|---|---|---|---|
+| `640x480` | 16.34 (16.6) | 21.89 | 16.7 | `640x480` | `camerax` |
+| `960x720` | 17.75 (20.1) | 21.63 | 18.4 | `960x720` | `camerax` |
+| `1920x1080` | 17.97 (6.0) | 21.67 | 17.5 | `1920x1080` | `camerax` |
+| `1920x1440` | 22.73 (5.8) | 27.85 | 22.3 | `1920x1440` | `camerax` |
+| `2400x1080` | 23.14 (1.2) | 28.45 | 22.4 | `2400x1080` | `camerax` |
+| `3840x2160` | 7.79 (1.2) | 9.99 | 8.0 | `3840x2160` | `camerax` |
+| `4000x3000` | 5.18 (1.0) | 6.73 | 5.4 | `4000x3000` | `camerax` |
+
+Exact-size selection eliminated the `2400x1080` → `4000x3000` escalation, and the
+direct single-pass YUV copy lifted mid resolutions by ~3–19x. `analyzerFps` reaches
+~26fps at mid sizes; `encoderBusyDrops` and `queueDrops` stay `0`. The remaining
+limitation is encoder throughput at high resolutions, so the ≥24fps decoded target is
+met at `2400x1080` only (and nearly at `1920x1440` with 27.85fps cadence); high-res
+modes remain below realtime and are documented at their measured ceilings.
+
+Bugs found and fixed during on-device testing:
+
+- `AspectRatioStrategy(RATIO_DEFAULT, FALLBACK_RULE_NONE)` crashed CameraX with an NPE
+  in `AspectRatioUtil`; removed. Exact size is now enforced by
+  `ResolutionStrategy(FALLBACK_RULE_NONE)` alone.
+- `COLOR_FormatYUV420Flexible` + `MediaCodec.getInputImage()` queued frames but
+  `OMX.qcom.video.encoder.avc` produced zero output. Encoder now uses direct
+  `COLOR_FormatYUV420SemiPlanar` ByteBuffer input with bulk row copies for Y and UV —
+  no NV21 intermediate and no NV21→NV12 pass.
+- `Camera2H264Pipeline` is gated by the probe and attempted, but
+  `MediaCodec.createInputSurface()` throws `IllegalStateException` on this codec for
+  all probe-supported high-res modes; clean fallback to CameraX was verified.
+
+Other checks: `/api/cameras`, `/api/camera/stats`, `/api/camera/capabilities`,
+`/camera`, and `/api/camera/control` (zoom, exposure, torch) all succeeded; two
+consecutive H.264 connections each began with the 29-byte cached SPS/PPS and decoded
+cleanly in `ffprobe`; idle viewer release fired after 15s; no arbitrary NAL drops were
+observed (`queueDrops=0`) and the overflow/disconnect policy is covered by a unit test.
+All captures were black (brightness 0) including the unchanged JPEG path, so the lens
+was dark during this session and color correctness could not be confirmed visually.
+Occasional transient HTTP 500 responses were seen under concurrent WebSocket + HTTP
+load with no exception logged by the app; worth a follow-up investigation.
+
 ## Root causes still open
 
 1. `ImageAnalysis.Builder.setTargetFps(fps)` is not used in `startH264Camera()`. `CONTROL_AE_TARGET_FPS_RANGE` controls auto-exposure and is currently set as `Range(fps, maxOf(fps, 30))`, which is wrong for `fps > 30` and does not guarantee the analyzer frame rate.
