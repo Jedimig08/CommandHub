@@ -286,11 +286,14 @@ class CameraManager(private val context: Context) {
     }
 
     private fun restartCameraIfNeeded() {
-        if (boundCamera == null && camera2Pipeline == null && activeCameraId != null) {
-            lastLifecycleOwner?.let { owner ->
-                val id = activeCameraId ?: return@let
-                val res = activeResolution ?: Resolution(640, 480)
-                startCamera(owner, id, res.width, res.height, activeFps, activeQuality, activeGrayscale)
+        if (boundCamera == null && camera2Pipeline == null && activeCameraId != null && activeH264Config == null) {
+            mainHandler.post {
+                if (boundCamera == null && camera2Pipeline == null && activeH264Config == null) {
+                    val owner = lastLifecycleOwner ?: return@post
+                    val id = activeCameraId ?: return@post
+                    val res = activeResolution ?: Resolution(640, 480)
+                    startCamera(owner, id, res.width, res.height, activeFps, activeQuality, activeGrayscale)
+                }
             }
         }
     }

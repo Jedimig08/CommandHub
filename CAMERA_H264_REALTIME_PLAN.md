@@ -149,6 +149,31 @@ advertise `COLOR_FormatSurface` but every one throws from `createInputSurface()`
 when instantiated via `createByCodecName`. `Camera2H264Pipeline` now enumerates
 these surface-capable encoders and falls back cleanly to CameraX when none start.
 
+## Final clean-device sweep (2026-12-24)
+
+After rebooting the device and fixing a first-connect race (`restartCameraIfNeeded()`
+bound the JPEG use case on the HTTP thread while `startH264Camera` posted to the main
+thread, so the first stream after idle could deliver zero frames), the full sweep ran
+cleanly with no HAL errors or connection failures. Same device/method as above.
+
+| Requested | Decoded FPS | Cadence FPS |
+|---|---|---|
+| `640x480` | 20.7 | 27.4 |
+| `960x720` | 23.1 | 28.7 |
+| `1920x1080` | 22.5 | 28.8 |
+| `1920x1440` | 23.5 | 32.2 |
+| `2400x1080` | 23.5 | 28.8 |
+| `3840x2160` | 22.8 | 28.7 |
+| `4000x3000` | 21.7 | 28.3 |
+
+Compared to the original baseline (`16.6`, `20.1`, `6.0`, `5.8`, `1.2`, `1.2`, `1.0`),
+all sizes now run at a uniform ~22–23.5fps decoded with `encoderBusyDrops=0` and
+`queueDrops=0`; mid/high resolutions improved 3–22x and high-res modes are no longer
+stuck at 1–2fps. The ~22–24fps ceiling corresponds to the camera's fixed `30-30` AE
+range plus encoder throughput; 60fps remains unsupported by this sensor. All frames
+were black (dark lens), so color was verified separately with torch illumination
+earlier (neutral BGR, no channel swap).
+
 ## Root causes still open
 
 1. `ImageAnalysis.Builder.setTargetFps(fps)` is not used in `startH264Camera()`. `CONTROL_AE_TARGET_FPS_RANGE` controls auto-exposure and is currently set as `Range(fps, maxOf(fps, 30))`, which is wrong for `fps > 30` and does not guarantee the analyzer frame rate.
