@@ -174,6 +174,14 @@ range plus encoder throughput; 60fps remains unsupported by this sensor. All fra
 were black (dark lens), so color was verified separately with torch illumination
 earlier (neutral BGR, no channel swap).
 
+A final latency fix removed the up-to-1s SPS/PPS polling loop before flow collection
+in `CameraRoutes.kt` (the encoder already emits the cached config NAL as the first
+flow item). That cut cold-start dead time, raising `640x480` to `24.3` effective fps
+and keeping steady-state cadence at `27.4–29.2fps` across all sizes. The gap between
+cadence (~28.7fps) and `effective_fps` (~23fps = decoded / 5s wall) is ~1s of
+unavoidable connect/camera-session/encoder setup per 5s capture, not a throughput
+limit — steady-state is effectively at the camera's 30fps AE ceiling.
+
 ## Root causes still open
 
 1. `ImageAnalysis.Builder.setTargetFps(fps)` is not used in `startH264Camera()`. `CONTROL_AE_TARGET_FPS_RANGE` controls auto-exposure and is currently set as `Range(fps, maxOf(fps, 30))`, which is wrong for `fps > 30` and does not guarantee the analyzer frame rate.

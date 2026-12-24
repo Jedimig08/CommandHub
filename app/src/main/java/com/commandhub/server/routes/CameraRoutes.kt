@@ -22,7 +22,6 @@ import io.ktor.websocket.Frame
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.conflate
@@ -220,21 +219,12 @@ fun Route.configureCameraRoutes(
         val flow = cameraManager.getH264Flow(cameraId, width, height, fpsParam, bitrateParam)
 
         try {
-            cameraManager.requestH264Keyframe()
-            var spsPps = cameraManager.getH264SpsPps()
-            var attempts = 0
-            while (spsPps == null && attempts < 20) {
-                delay(50L)
-                spsPps = cameraManager.getH264SpsPps()
-                attempts++
-                if (attempts % 4 == 0) cameraManager.requestH264Keyframe()
-            }
-            cameraManager.requestH264Keyframe()
-            spsPps?.let {
+            cameraManager.getH264SpsPps()?.let {
                 try {
                     send(Frame.Binary(fin = true, data = it))
                 } catch (_: Exception) {}
             }
+            cameraManager.requestH264Keyframe()
 
             flow.collectIntoBoundedQueue(
                 capacity = 32,
