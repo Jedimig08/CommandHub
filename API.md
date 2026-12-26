@@ -218,7 +218,7 @@ MJPEG (`multipart/x-mixed-replace`) stream. Works with browser `<img>` tags and 
 
 ```python
 import cv2
-cap = cv2.VideoCapture("http://192.168.1.42:8080/stream/0?res=640x480&fps=15&grayscale=true")
+cap = cv2.VideoCapture("http://<phone-ip>:8080/stream/0?res=640x480&fps=15&grayscale=true")
 ```
 
 ### `WS /camera-ws/{id}`
@@ -511,20 +511,20 @@ and by non-loopback access in `LOCAL_ONLY`/`OFFLINE` modes.
 **Stream Grayscale Camera in OpenCV:**
 ```python
 import cv2
-cap = cv2.VideoCapture("http://192.168.1.42:8080/stream/0?res=640x480&fps=15&grayscale=true")
+cap = cv2.VideoCapture("http://<phone-ip>:8080/stream/0?res=640x480&fps=15&grayscale=true")
 ```
 
 **Stream the accelerometer over WebSocket (Android type `1`):**
 ```bash
-npx wscat -c ws://192.168.1.42:8080/sensors-ws/1
+npx wscat -c ws://<phone-ip>:8080/sensors-ws/1
 ```
 
 **Toggle keep-screen-awake:**
 ```bash
-curl -X POST http://192.168.1.42:8080/api/settings/screen-on/toggle
+curl -X POST http://<phone-ip>:8080/api/settings/screen-on/toggle
 ```
 
 **Send G-Code to Polargraph over UART:**
 ```bash
-curl -X POST http://192.168.1.42:8080/uart-send -d 'G28'
+curl -X POST http://<phone-ip>:8080/uart-send -d 'G28'
 ```

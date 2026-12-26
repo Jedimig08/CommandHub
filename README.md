@@ -6,9 +6,6 @@
 [![API](https://img.shields.io/badge/Web%20API-see%20API.md-orange.svg)](API.md)
 [![Build](https://img.shields.io/badge/AGP-9.0.1-blue.svg)](gradle/libs.versions.toml)
 
-#### Video Demo: https://youtu.be/YOUR_VIDEO_URL
-*(placeholder — replace with the real link before sharing)*
-
 CommandHub turns an Android phone into a modular control station for robotics and
 embedded projects. It exposes the phone's cameras, sensors, USB serial, Bluetooth, and
 TCP links through a **WebView-based Control Center** backed by a built-in **HTTP +
@@ -213,7 +210,7 @@ Example — watch a stream from Python:
 
 ```python
 import cv2
-cap = cv2.VideoCapture("http://192.168.1.42:8080/stream/0?res=640x480&fps=15")
+cap = cv2.VideoCapture("http://<phone-ip>:8080/stream/0?res=640x480&fps=15")
 while True:
     ok, frame = cap.read()
     if ok:

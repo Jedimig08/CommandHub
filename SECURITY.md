@@ -13,7 +13,7 @@ Please **do not open a public GitHub issue** for security vulnerabilities.
 Instead, report them privately:
 
 - Open a **security advisory** on the repository: *Security → Report a vulnerability*, or
-- Email the maintainer at **miguel.s.nadais@gmail.com** (the address on the commits).
+- Email the maintainer at **miguel.s.nadais@gmail.com**.
 
 Include as much as you can of:
 
