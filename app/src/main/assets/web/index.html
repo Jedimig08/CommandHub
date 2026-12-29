@@ -258,7 +258,23 @@
                 .then(d => updateTorchBtn(d.enabled))
                 .catch(() => {});
         }
+        function refreshServerUrl() {
+            fetch('/api/settings/state')
+                .then(r => r.json())
+                .then(d => {
+                    if (d.serverUrl) {
+                        document.getElementById('urlText').innerText = d.serverUrl;
+                    }
+                })
+                .catch(() => {});
+        }
         window.onload = loadSettings;
+        // The phone can change network/IP while the dashboard stays open;
+        // keep the displayed server URL current.
+        setInterval(refreshServerUrl, 10000);
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden) refreshServerUrl();
+        });
     </script>
 </body>
 </html>
