@@ -216,7 +216,8 @@ fun Route.configureCameraRoutes(
             return@webSocket
         }
 
-        val flow = cameraManager.getH264Flow(cameraId, width, height, fpsParam, bitrateParam)
+        val grayscaleParam = call.request.queryParameters["grayscale"]?.toBooleanStrictOrNull() ?: false
+        val flow = cameraManager.getH264Flow(cameraId, width, height, fpsParam, bitrateParam, grayscaleParam)
 
         try {
             cameraManager.getH264SpsPps()?.let {
@@ -266,6 +267,37 @@ fun Route.configureCameraRoutes(
             }
         } catch (_: Exception) {
             // Disconnected
+        } finally {
+            cameraManager.releaseViewer(viewerId)
+        }
+    }
+
+    webSocket("/gray-ws/{id}") {
+        val cameraId = call.parameters["id"] ?: return@webSocket
+        val resParam = call.request.queryParameters["res"] ?: "640x480"
+        val fpsParam = clampFps(call.request.queryParameters["fps"]?.toIntOrNull() ?: 30)
+        val parts = resParam.split("x")
+        val width = clampWidth(parts.getOrNull(0)?.toIntOrNull() ?: 640)
+        val height = clampHeight(parts.getOrNull(1)?.toIntOrNull() ?: 480)
+        val viewerId = cameraManager.acquireViewer()
+        if (viewerId == null) {
+            close(CloseReason(CloseReason.Codes.TRY_AGAIN_LATER, "Too many camera viewers"))
+            return@webSocket
+        }
+        val flow = cameraManager.getFlow(cameraId, width, height, fpsParam, 50, true, true)
+        try {
+            flow.conflate().collect { yBytes ->
+                cameraManager.touchViewer(viewerId)
+                // flush() waits for the frame to actually leave the
+                // socket. Without it, Ktor queues 12 MB raw frames
+                // faster than they drain and the heap OOMs at
+                // 4000x3000 (corner-deviation capture, 2026-12-28).
+                withTimeout(5000L) {
+                    send(Frame.Binary(fin = true, data = yBytes))
+                    flush()
+                }
+            }
+        } catch (_: Exception) {
         } finally {
             cameraManager.releaseViewer(viewerId)
         }

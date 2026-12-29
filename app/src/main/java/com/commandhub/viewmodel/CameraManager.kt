@@ -493,7 +493,8 @@ class CameraManager(private val context: Context) {
         height: Int = 480,
         fps: Int = 30,
         quality: Int = 50,
-        grayscale: Boolean = false
+        grayscale: Boolean = false,
+        rawGray: Boolean = false
     ): SharedFlow<ByteArray> {
         val flowKey = "$cameraId:$width:$height:$fps:$quality:$grayscale"
         val flow = cameraFlows.computeIfAbsent(flowKey) {
@@ -507,7 +508,7 @@ class CameraManager(private val context: Context) {
         mainHandler.post {
             lastLifecycleOwner?.let { owner ->
                 if ((activeCameraId != cameraId) || (activeResolution?.width != width) || (activeResolution?.height != height) || (activeFps != fps) || (activeGrayscale != grayscale) || (activeQuality != quality)) {
-                    startCamera(owner, cameraId, width, height, fps, quality, grayscale)
+                    startCamera(owner, cameraId, width, height, fps, quality, grayscale, rawGray)
                 }
             }
         }
@@ -523,7 +524,8 @@ class CameraManager(private val context: Context) {
         height: Int = 480,
         fps: Int = 30,
         quality: Int = 50,
-        grayscale: Boolean = false
+        grayscale: Boolean = false,
+        rawGray: Boolean = false
     ) {
         if (boundCamera != null && activeCameraId == cameraId && activeResolution?.width == width && activeResolution?.height == height && activeFps == fps && activeGrayscale == grayscale && activeQuality == quality && lastLifecycleOwner == lifecycleOwner) {
             return
@@ -569,7 +571,7 @@ class CameraManager(private val context: Context) {
 
         val analysis = builder.build()
         analysis.setAnalyzer(cameraExecutor) { image ->
-            processImage(image, flow, resolved.width, resolved.height, fps, quality, grayscale)
+            processImage(image, flow, resolved.width, resolved.height, fps, quality, grayscale, rawGray)
         }
 
         val selector = CameraSelector.Builder()
@@ -895,7 +897,8 @@ class CameraManager(private val context: Context) {
         targetHeight: Int,
         targetFps: Int,
         quality: Int = 30,
-        grayscale: Boolean = false
+        grayscale: Boolean = false,
+        rawGray: Boolean = false
     ) {
         try {
             recordAnalyzerFrame()
@@ -914,6 +917,31 @@ class CameraManager(private val context: Context) {
             val imgW = imageProxy.width
             val imgH = imageProxy.height
             activeAnalyzedResolution = Resolution(imgW, imgH)
+
+            if (rawGray) {
+                // Copy the Y plane directly into one exact-size array.
+                // Going through a full NV21 buffer plus a copy allocated
+                // 30 MB per 4000x3000 frame and OOM-crashed the app
+                // (256 MB heap) during corner-deviation capture.
+                val yPlane = imageProxy.planes[0]
+                val yBuffer = yPlane.buffer.duplicate()
+                val yBytes = ByteArray(imgW * imgH)
+                if (yPlane.rowStride == imgW) {
+                    yBuffer.get(yBytes, 0, imgW * imgH)
+                } else {
+                    var offset = 0
+                    for (row in 0 until imgH) {
+                        yBuffer.position(row * yPlane.rowStride)
+                        yBuffer.get(yBytes, offset, imgW)
+                        offset += imgW
+                    }
+                }
+                imageProxy.close()
+                lastFrameTimeMs = now
+                recordFrameProcessed(yBytes.size)
+                flow.tryEmit(yBytes)
+                return
+            }
 
             val requiredNv21Size = imgW * imgH * 3 / 2
             var nv21 = recycledNv21Buffer.getAndSet(null)
@@ -970,9 +998,10 @@ class CameraManager(private val context: Context) {
         width: Int = 640,
         height: Int = 480,
         fps: Int = 30,
-        bitrate: Int = 2_000_000
+        bitrate: Int = 2_000_000,
+        grayscale: Boolean = false
     ): SharedFlow<ByteArray> {
-        val flowKey = "$cameraId:$width:$height:$fps:$bitrate"
+        val flowKey = "$cameraId:$width:$height:$fps:$bitrate:$grayscale"
         val flow = h264Flows.computeIfAbsent(flowKey) {
             MutableSharedFlow(
                 replay = 0,
@@ -983,9 +1012,9 @@ class CameraManager(private val context: Context) {
 
         mainHandler.post {
             lastLifecycleOwner?.let { owner ->
-                val config = "$cameraId:$width:$height:$fps:$bitrate"
+                val config = "$cameraId:$width:$height:$fps:$bitrate:$grayscale"
                 if (activeH264Config != config || boundCamera == null) {
-                    startH264Camera(owner, cameraId, width, height, fps, bitrate, flow)
+                    startH264Camera(owner, cameraId, width, height, fps, bitrate, flow, grayscale)
                 }
             }
         }
@@ -1001,9 +1030,10 @@ class CameraManager(private val context: Context) {
         height: Int,
         fps: Int,
         bitrate: Int,
-        flow: MutableSharedFlow<ByteArray>
+        flow: MutableSharedFlow<ByteArray>,
+        grayscale: Boolean = false
     ) {
-        val config = "$cameraId:$width:$height:$fps:$bitrate"
+        val config = "$cameraId:$width:$height:$fps:$bitrate:$grayscale"
         if (activeH264Config == config && (boundCamera != null || camera2Pipeline != null)) return
 
         camera2Pipeline?.stop()
@@ -1035,6 +1065,7 @@ class CameraManager(private val context: Context) {
                 height,
                 fps,
                 bitrate,
+                grayscale,
                 Range(aeRange.lower, aeRange.upper),
                 onOutputNal = emitNal,
                 onBytesEncoded = { bytesSent -> recordFrameProcessed(bytesSent) },

@@ -30,6 +30,7 @@ class Camera2H264Pipeline(
     private val height: Int,
     private val fps: Int,
     private val bitrate: Int,
+    private val grayscale: Boolean = false,
     private val aeFpsRange: Range<Int>,
     private val onOutputNal: (ByteArray, Boolean) -> Unit,
     private val onBytesEncoded: ((Int) -> Unit)? = null,
@@ -244,6 +245,9 @@ class Camera2H264Pipeline(
                 addTarget(inputSurface!!)
                 set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                 set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, aeFpsRange)
+                if (grayscale) {
+                    set(CaptureRequest.CONTROL_EFFECT_MODE, CaptureRequest.CONTROL_EFFECT_MODE_MONO)
+                }
             }
             synchronized(lock) {
                 requestBuilder = builder
