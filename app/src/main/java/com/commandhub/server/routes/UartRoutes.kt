@@ -52,7 +52,13 @@ fun Route.configureUartRoutes(
 
     post("/uart-send") {
         val text = call.receiveText()
-        uartManager.send(text)
-        call.respond(HttpStatusCode.OK)
+        if (uartManager.send(text)) {
+            call.respond(HttpStatusCode.OK)
+        } else {
+            call.respondText(
+                "Send failed: UART not connected or write error",
+                status = HttpStatusCode.ServiceUnavailable,
+            )
+        }
     }
 }

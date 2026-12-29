@@ -97,10 +97,17 @@ fun Route.configureBluetoothRoutes(
 
     post("/bluetooth-send") {
         val text = call.receiveText()
-        if (isValidBluetoothInput(text)) {
-            bluetoothManager.send(text)
+        when {
+            !isValidBluetoothInput(text) -> call.respondText(
+                "Send failed: invalid Bluetooth input",
+                status = HttpStatusCode.BadRequest,
+            )
+            bluetoothManager.send(text) -> call.respond(HttpStatusCode.OK)
+            else -> call.respondText(
+                "Send failed: Bluetooth not connected or write error",
+                status = HttpStatusCode.ServiceUnavailable,
+            )
         }
-        call.respond(HttpStatusCode.OK)
     }
 
     post("/bluetooth-connect") {

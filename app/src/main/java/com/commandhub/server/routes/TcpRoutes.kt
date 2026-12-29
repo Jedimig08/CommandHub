@@ -73,8 +73,14 @@ fun Route.configureTcpRoutes(
 
     post("/tcp-send") {
         val text = call.receiveText()
-        tcpManager.send(text)
-        call.respond(HttpStatusCode.OK)
+        if (tcpManager.send(text)) {
+            call.respond(HttpStatusCode.OK)
+        } else {
+            call.respondText(
+                "Send failed: TCP not connected or write error",
+                status = HttpStatusCode.ServiceUnavailable,
+            )
+        }
     }
 
     post("/tcp-connect") {

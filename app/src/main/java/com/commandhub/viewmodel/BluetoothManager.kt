@@ -126,16 +126,19 @@ class BluetoothClassicManager(context: Context) {
         }
     }
 
-    fun send(data: String) {
+    /** Returns true only if the bytes were written and flushed. */
+    fun send(data: String): Boolean {
         synchronized(writeLock) {
-            try {
-                val stream = outputStream ?: return
-                Log.d("BT_CLASSIC", "Sent ${data.length} bytes")
+            return try {
+                val stream = outputStream ?: return false
                 val bytes = (data + "\n").toByteArray(Charsets.UTF_8)
                 stream.write(bytes)
                 stream.flush()
+                Log.d("BT_CLASSIC", "Sent ${data.length} bytes")
+                true
             } catch (e: IOException) {
                 Log.e("BT_CLASSIC", "Write failed", e)
+                false
             }
         }
     }

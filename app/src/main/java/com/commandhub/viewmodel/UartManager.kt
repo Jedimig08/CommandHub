@@ -108,14 +108,17 @@ class UartManager(private val context: Context) : SerialInputOutputManager.Liste
 
     private val writeLock = Any()
 
-    fun send(data: String) {
+    /** Returns true only if the bytes were written to the port. */
+    fun send(data: String): Boolean {
         synchronized(writeLock) {
-            try {
-                val port = serialPort ?: return
+            return try {
+                val port = serialPort ?: return false
                 val bytes = (data + "\n").toByteArray(Charsets.UTF_8)
                 port.write(bytes, 2000)
+                true
             } catch (e: Exception) {
                 Log.e("UART", "Write failed", e)
+                false
             }
         }
     }

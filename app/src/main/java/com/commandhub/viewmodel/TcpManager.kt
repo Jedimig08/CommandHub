@@ -87,17 +87,18 @@ class TcpManager {
         }
     }
 
-    fun send(data: String) {
-        thread {
-            synchronized(writeLock) {
-                try {
-                    val stream = outputStream ?: return@thread
-                    val bytes = (data + "\n").toByteArray(Charsets.UTF_8)
-                    stream.write(bytes)
-                    stream.flush()
-                } catch (e: Exception) {
-                    Log.e("TcpManager", "Write failed", e)
-                }
+    /** Returns true only if the bytes were written and flushed. */
+    fun send(data: String): Boolean {
+        synchronized(writeLock) {
+            return try {
+                val stream = outputStream ?: return false
+                val bytes = (data + "\n").toByteArray(Charsets.UTF_8)
+                stream.write(bytes)
+                stream.flush()
+                true
+            } catch (e: Exception) {
+                Log.e("TcpManager", "Write failed", e)
+                false
             }
         }
     }
