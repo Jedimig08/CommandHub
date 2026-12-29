@@ -218,6 +218,7 @@ class CameraManager(private val context: Context) {
     @Volatile private var targetFpsApplied: Boolean = true
     @Volatile private var targetFpsControlEnabled: Boolean = true
     private var activeGrayscale: Boolean = false
+    private var activeRawGray: Boolean = false
     private var activeQuality: Int = 50
     private var lastFrameTimeMs: Long = 0L
     @Volatile private var boundCamera: Camera? = null
@@ -496,7 +497,7 @@ class CameraManager(private val context: Context) {
         grayscale: Boolean = false,
         rawGray: Boolean = false
     ): SharedFlow<ByteArray> {
-        val flowKey = "$cameraId:$width:$height:$fps:$quality:$grayscale"
+        val flowKey = "$cameraId:$width:$height:$fps:$quality:$grayscale:$rawGray"
         val flow = cameraFlows.computeIfAbsent(flowKey) {
             MutableSharedFlow(
                 replay = 0,
@@ -507,7 +508,7 @@ class CameraManager(private val context: Context) {
         
         mainHandler.post {
             lastLifecycleOwner?.let { owner ->
-                if ((activeCameraId != cameraId) || (activeResolution?.width != width) || (activeResolution?.height != height) || (activeFps != fps) || (activeGrayscale != grayscale) || (activeQuality != quality)) {
+                if ((activeCameraId != cameraId) || (activeResolution?.width != width) || (activeResolution?.height != height) || (activeFps != fps) || (activeGrayscale != grayscale) || (activeRawGray != rawGray) || (activeQuality != quality)) {
                     startCamera(owner, cameraId, width, height, fps, quality, grayscale, rawGray)
                 }
             }
@@ -527,7 +528,7 @@ class CameraManager(private val context: Context) {
         grayscale: Boolean = false,
         rawGray: Boolean = false
     ) {
-        if (boundCamera != null && activeCameraId == cameraId && activeResolution?.width == width && activeResolution?.height == height && activeFps == fps && activeGrayscale == grayscale && activeQuality == quality && lastLifecycleOwner == lifecycleOwner) {
+        if (boundCamera != null && activeCameraId == cameraId && activeResolution?.width == width && activeResolution?.height == height && activeFps == fps && activeGrayscale == grayscale && activeRawGray == rawGray && activeQuality == quality && lastLifecycleOwner == lifecycleOwner) {
             return
         }
 
@@ -536,6 +537,7 @@ class CameraManager(private val context: Context) {
         activeResolution = Resolution(width, height)
         activeFps = fps
         activeGrayscale = grayscale
+        activeRawGray = rawGray
         activeQuality = quality
         activeH264Config = null
         activeH264Pipeline = "camerax"
@@ -552,7 +554,7 @@ class CameraManager(private val context: Context) {
         // Stop everything else first to avoid conflicts - ensures only ONE camera/res/fps is active
         provider.unbindAll()
 
-        val flowKey = "$cameraId:$width:$height:$fps:$quality:$grayscale"
+        val flowKey = "$cameraId:$width:$height:$fps:$quality:$grayscale:$rawGray"
         val flow = cameraFlows.computeIfAbsent(flowKey) {
             MutableSharedFlow(replay = 0, extraBufferCapacity = 2, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         }
