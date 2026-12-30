@@ -11,7 +11,7 @@ composeBom = "2026.02.01"
 foundationLayout = "1.10.4"
 foundationLayoutVersion = "1.10.4"
 foundation = "1.10.4"
-ktor = "3.0.0"
+ktor = "3.6.2"
 usbSerial = "3.10.0"
 androidx-camera = "1.4.1"
 
