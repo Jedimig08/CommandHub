@@ -42,6 +42,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.serialization.Serializable
 import java.io.IOException
 import java.util.Collections
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 @Serializable
@@ -83,8 +84,31 @@ class DashboardServer(
     private val registeredEndpoints =
         Collections.synchronizedList(mutableListOf<Pair<String, String>>())
 
+    companion object {
+        @Volatile private var guardInstalled = false
+        // Ktor ws-pinger runs on Dispatchers.IO standalone, outside the
+        // server parent context, so its IOException escapes coroutines
+        // entirely (TCL crash 2026-12-30 after supervisor guard).
+        // Swallow only connection-reset IOExceptions; delegate the rest.
+        fun installConnectionResetGuard() {
+            if (guardInstalled) return
+            guardInstalled = true
+            val previous = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { thread, e ->
+                val cause = generateSequence(e) { it.cause }.firstOrNull { it is IOException }
+                if (cause != null && (cause.message?.contains("Connection reset") == true ||
+                        cause.message?.contains("Broken pipe") == true)) {
+                    Log.w("DashboardServer", "Swallowed client reset on ${thread.name}: ${cause.message}")
+                } else {
+                    previous?.uncaughtException(thread, e)
+                }
+            }
+        }
+    }
+
     @SuppressLint("WakelockTimeout")
     fun start() {
+        installConnectionResetGuard()
         registeredEndpoints.clear()
 
         // Hook up privacy state changes to immediate stream/hardware teardowns.
@@ -147,7 +171,7 @@ class DashboardServer(
                 installPrivacyInterceptor(privacyManager)
                 install(ContentNegotiation) { json() }
                 install(WebSockets) {
-                    pingPeriod = 20.seconds
+                    pingPeriod = Duration.ZERO // ws-pinger IOException crash; viewer liveness via frame flow
                     timeout = 40.seconds
                     maxFrameSize = 10 * 1024 * 1024L
                     masking = false
