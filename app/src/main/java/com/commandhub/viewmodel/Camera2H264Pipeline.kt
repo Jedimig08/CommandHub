@@ -54,12 +54,20 @@ class Camera2H264Pipeline(
     private var cameraTargetSurface: Surface? = null
     @Volatile var monoEffectSupported: Boolean? = null
         private set
-    @Volatile var grayscaleMode: String = grayscaleModeRequested
+    // Truthful: "off" until the repeating request that actually
+    // configures mono/GL is submitted in startRepeating().
+    @Volatile var grayscaleMode: String = "off"
         private set
     @Volatile private var spsPpsData: ByteArray? = null
     @Volatile var locksApplied: Boolean = false
         private set
     private var framesSinceUnlock = 0
+    @Volatile var flashlightEnabled: Boolean = false
+        private set
+    // True once a repeating request carrying FLASH_MODE_TORCH has
+    // been accepted by the session (not merely requested).
+    @Volatile var torchApplied: Boolean = false
+        private set
 
     private fun surfaceCapableEncoders(): List<String> {
         return try {
@@ -209,7 +217,6 @@ class Camera2H264Pipeline(
                 }
                 glGray = renderer
                 targetSurface = renderer.cameraSurface
-                grayscaleMode = "gl"
             }
             cameraTargetSurface = targetSurface
 
@@ -330,6 +337,15 @@ class Camera2H264Pipeline(
                 set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF)
                 set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF)
                 set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+                // Torch stored before the session existed (or toggled
+                // while it was configuring) is applied here, in the
+                // first repeating request, not lost to a null builder.
+                set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                set(
+                    CaptureRequest.FLASH_MODE,
+                    if (flashlightEnabled) CaptureRequest.FLASH_MODE_TORCH
+                    else CaptureRequest.FLASH_MODE_OFF,
+                )
                 if (grayscaleModeRequested == "mono") {
                     // Camera2 mono effect: camera -> encoder directly.
                     // Verified real gray on TCL, partial on Galaxy;
@@ -341,6 +357,12 @@ class Camera2H264Pipeline(
                 requestBuilder = builder
                 session.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
             }
+            grayscaleMode = grayscaleModeRequested
+            torchApplied = flashlightEnabled
+            Log.d(
+                "Camera2H264Pipeline",
+                "startRepeating grayscale=$grayscaleMode torchRequested=$flashlightEnabled torchApplied=$torchApplied",
+            )
             Log.d("Camera2H264Pipeline", "Camera2 input-surface repeating request started at ${width}x${height} @ ${fps}FPS")
         } catch (e: Exception) {
             reportError("Repeating request failed: ${e.message}")
@@ -364,6 +386,10 @@ class Camera2H264Pipeline(
     }
 
     fun setFlashlight(enabled: Boolean): Boolean {
+        // Store first: if the session/requestBuilder does not exist
+        // yet, startRepeating() applies this instead of losing it
+        // (TCL H.264 darkness, 2026-12-30).
+        flashlightEnabled = enabled
         unlockForRelock()
         val ok = updateRequest {
             // Torch needs AE on; FLASH_MODE_TORCH alone is silently
@@ -371,7 +397,11 @@ class Camera2H264Pipeline(
             set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
             set(CaptureRequest.FLASH_MODE, if (enabled) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF)
         }
-        Log.d("Camera2H264Pipeline", "setFlashlight() applied=")
+        if (ok) torchApplied = enabled
+        Log.d(
+            "Camera2H264Pipeline",
+            "setFlashlight(enabled=$enabled) applied=$ok storedForSession=${!ok}",
+        )
         return ok
     }
 
@@ -407,6 +437,8 @@ class Camera2H264Pipeline(
     }
 
     fun stop() {
+        grayscaleMode = "off"
+        torchApplied = false
         if (!running.getAndSet(false)) return
         synchronized(lock) {
             try {

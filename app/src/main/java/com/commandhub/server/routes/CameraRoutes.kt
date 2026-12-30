@@ -1,5 +1,6 @@
 package com.commandhub.server.routes
 
+import android.util.Log
 import com.commandhub.server.WebAssetLoader
 import com.commandhub.viewmodel.CameraManager
 import com.commandhub.viewmodel.CameraStats
@@ -76,12 +77,22 @@ internal suspend fun <T> Flow<T>.collectIntoBoundedQueue(
 ) = coroutineScope {
     val queue = Channel<T>(capacity)
     val collector = launch {
-        collect { item ->
-            if (!queue.trySend(item).isSuccess) {
-                queue.cancel()
-                onOverflow()
-                cancel()
+        try {
+            collect { item ->
+                if (!queue.trySend(item).isSuccess) {
+                    queue.cancel()
+                    // Closing a reset viewer socket can itself throw
+                    // IOException; that must not escape and crash us.
+                    runCatching { onOverflow() }
+                        .onFailure { runCatching { Log.w("CameraRoutes", "Overflow close failed: ${it.message}") } }
+                    cancel()
+                }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            runCatching { Log.w("CameraRoutes", "Frame collector ended: ${e.message}") }
+            queue.cancel()
         }
     }
     try {

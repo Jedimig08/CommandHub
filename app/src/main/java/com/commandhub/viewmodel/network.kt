@@ -35,7 +35,12 @@ import io.ktor.server.routing.routing
 import io.ktor.server.websocket.WebSockets
 import io.ktor.server.websocket.pingPeriod
 import io.ktor.server.websocket.timeout
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.serialization.Serializable
+import java.io.IOException
 import java.util.Collections
 import kotlin.time.Duration.Companion.seconds
 
@@ -126,7 +131,19 @@ class DashboardServer(
         }
 
         try {
-            server = embeddedServer(CIO, port = port, host = "0.0.0.0") {
+            // A viewer resetting its socket must never kill the process:
+            // Ktor's ws-pinger/copyTo IOException escaped uncaught twice
+            // on Galaxy (2026-12-30). Supervisor + handler log and drop
+            // the connection instead of reaching the default handler.
+            val serverScopeGuard = SupervisorJob() + CoroutineExceptionHandler { _, e ->
+                if (e is CancellationException) return@CoroutineExceptionHandler
+                if (e is IOException) {
+                    Log.w("DashboardServer", "Client connection dropped: ${e.message}")
+                } else {
+                    Log.e("DashboardServer", "Unhandled server coroutine error", e)
+                }
+            }
+            server = CoroutineScope(serverScopeGuard).embeddedServer(CIO, port = port, host = "0.0.0.0", parentCoroutineContext = serverScopeGuard) {
                 installPrivacyInterceptor(privacyManager)
                 install(ContentNegotiation) { json() }
                 install(WebSockets) {

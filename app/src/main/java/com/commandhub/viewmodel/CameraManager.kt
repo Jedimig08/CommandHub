@@ -32,6 +32,7 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -79,6 +80,17 @@ data class CameraStats(
     val minExposureIndex: Int = 0,
     val maxExposureIndex: Int = 0,
     val torchEnabled: Boolean = false,
+    // Additive truthful-state fields (2026-12-30). Server answering
+    // is not streaming: streaming requires a live pipeline AND a
+    // frame within the last 3s.
+    val streaming: Boolean = false,
+    val lastFrameAgeMs: Long = -1L,
+    val activityForeground: Boolean = false,
+    val processUptimeMs: Long = 0L,
+    val lastError: String? = null,
+    val grayscaleModeRequested: String = "off",
+    val torchRequested: Boolean = false,
+    val torchApplied: Boolean? = null,
 )
 
 @Serializable
@@ -211,7 +223,10 @@ class CameraManager(private val context: Context) {
     @Volatile private var camera2Pipeline: Camera2H264Pipeline? = null
     @Volatile private var activeH264Pipeline: String = "camerax"
     @Volatile private var activeH264Config: String? = null
-    private var lastLifecycleOwner: LifecycleOwner? = null
+    @Volatile private var lastLifecycleOwner: LifecycleOwner? = null
+    @Volatile private var lastError: String? = null
+    @Volatile private var lastEncodedFrameAtMs: Long = 0L
+    @Volatile private var grayscaleModeRequested: String = "off"
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var activeCameraId: String? = null
     @Volatile private var activeResolution: Resolution? = null
@@ -307,6 +322,7 @@ class CameraManager(private val context: Context) {
     }
 
     fun recordFrameProcessed(bytes: Int) {
+        lastEncodedFrameAtMs = SystemClock.elapsedRealtime()
         totalFramesCaptured++
         totalBytesStreamed += bytes
         framesInLastWindow++
@@ -401,6 +417,10 @@ class CameraManager(private val context: Context) {
         purgeStaleViewers()
         refreshFps()
         val totalViewers = viewers.size
+        val nowMs = SystemClock.elapsedRealtime()
+        val lastFrameAgeMs =
+            if (lastEncodedFrameAtMs > 0L) nowMs - lastEncodedFrameAtMs else -1L
+        val pipelineLive = camera2Pipeline != null || boundCamera != null
 
         return CameraStats(
             activeCameraId = activeCameraId,
@@ -432,6 +452,15 @@ class CameraManager(private val context: Context) {
             minExposureIndex = exposure?.exposureCompensationRange?.lower ?: 0,
             maxExposureIndex = exposure?.exposureCompensationRange?.upper ?: 0,
             torchEnabled = isFlashlightOn,
+            streaming = pipelineLive && lastFrameAgeMs in 0..3000L,
+            lastFrameAgeMs = lastFrameAgeMs,
+            activityForeground = lastLifecycleOwner?.lifecycle?.currentState
+                ?.isAtLeast(Lifecycle.State.STARTED) == true,
+            processUptimeMs = nowMs - android.os.Process.getStartElapsedRealtime(),
+            lastError = lastError,
+            grayscaleModeRequested = grayscaleModeRequested,
+            torchRequested = isFlashlightOn,
+            torchApplied = camera2Pipeline?.torchApplied,
         )
     }
 
@@ -1018,8 +1047,16 @@ class CameraManager(private val context: Context) {
             )
         }
 
+        grayscaleModeRequested = grayscaleMode
         mainHandler.post {
-            lastLifecycleOwner?.let { owner ->
+            val owner = lastLifecycleOwner
+            if (owner == null) {
+                // Service restarted without activity: flow would
+                // silently never emit. Say so in stats.
+                lastError = "H.264 requested but no activity/lifecycle owner; camera not streaming"
+                Log.w("CameraManager", lastError!!)
+            }
+            owner?.let { owner ->
                 val config = "$cameraId:$width:$height:$fps:$bitrate:$grayscaleMode"
                 if (activeH264Config != config || boundCamera == null) {
                     startH264Camera(owner, cameraId, width, height, fps, bitrate, flow, grayscaleMode)
@@ -1090,13 +1127,16 @@ class CameraManager(private val context: Context) {
                     }
                 },
             )
+            // Store torch before start so startRepeating applies it
+            // in-session; applying after start() raced a null builder.
+            pipeline.setFlashlight(isFlashlightOn)
             if (pipeline.start()) {
                 camera2Pipeline = pipeline
+                lastError = null
                 activeH264Pipeline = "camera2-surface"
                 activeAnalyzedResolution = Resolution(width, height)
                 selectedFpsRange = "${aeRange.lower}-${aeRange.upper}"
                 targetFpsApplied = true
-                if (isFlashlightOn) pipeline.setFlashlight(true)
                 Log.d("CameraManager", "Started Camera2 input-surface H.264 at ${width}x${height} @ ${fps}FPS (AE $selectedFpsRange)")
                 val framesAtStart = totalFramesCaptured
                 mainHandler.postDelayed({
@@ -1157,6 +1197,7 @@ class CameraManager(private val context: Context) {
             }
             Log.d("CameraManager", "Bound camera $cameraId for H.264 at $resolved @ ${fps}FPS (AE $selectedFpsRange)")
         } catch (e: Exception) {
+            lastError = "Failed to bind camera $cameraId for H.264: ${e.message}"
             Log.e("CameraManager", "Failed to bind camera $cameraId for H.264", e)
         }
     }
@@ -1173,6 +1214,7 @@ class CameraManager(private val context: Context) {
         reason: String,
     ) {
         if (activeH264Config != failedConfig || activeH264Pipeline != "camera2-surface") return
+        lastError = "Camera2 path failed ($reason); fell back to CameraX"
         Log.w("CameraManager", "Camera2 input-surface path failed ($reason); falling back to CameraX")
         camera2Pipeline?.stop()
         camera2Pipeline = null

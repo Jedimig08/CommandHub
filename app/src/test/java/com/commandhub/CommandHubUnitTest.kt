@@ -93,7 +93,7 @@ class CommandHubUnitTest {
             queueDrops = 1L,
         )
 
-        val json = Json.encodeToString(stats)
+        val json = Json { encodeDefaults = true }.encodeToString(stats)
         assertTrue(json.contains("\"analyzedResolution\":\"2400x1080\""))
         assertTrue(json.contains("\"selectedFpsRange\":\"30-30\""))
 
@@ -490,6 +490,44 @@ class CommandHubUnitTest {
             assertTrue("overflow callback must fire for slow viewers", overflowCount > 0)
             assertTrue("delivery must stay bounded", delivered.size < 20)
         }
+    }
+
+    @Test
+    fun testCollectIntoBoundedQueueOverflowCloseThrows() {
+        // Viewer reset: overflow close() throwing IOException must
+        // not escape collectIntoBoundedQueue (Galaxy crash 2026-12-30).
+        runBlocking<Unit> {
+            val source = MutableSharedFlow<Int>(
+                extraBufferCapacity = 64,
+                onBufferOverflow = BufferOverflow.DROP_OLDEST,
+            )
+            val job = launch {
+                source.collectIntoBoundedQueue(
+                    capacity = 2,
+                    onOverflow = { throw java.io.IOException("Connection reset by peer") },
+                ) { delay(50L) }
+            }
+            delay(50L)
+            repeat(20) { source.tryEmit(it) }
+            delay(300L)
+            assertTrue("collector must survive overflow close failure", job.isActive || job.isCompleted)
+            job.cancel()
+        }
+    }
+
+    @Test
+    fun testCameraStatsTruthfulDefaults() {
+        val stats = CameraStats()
+        assertFalse(stats.streaming)
+        assertEquals(-1L, stats.lastFrameAgeMs)
+        assertFalse(stats.activityForeground)
+        assertEquals(null, stats.lastError)
+        assertEquals("off", stats.grayscaleMode)
+        assertEquals("off", stats.grayscaleModeRequested)
+        assertFalse(stats.torchRequested)
+        assertEquals(null, stats.torchApplied)
+        val json = Json { encodeDefaults = true }.encodeToString(stats)
+        assertTrue(json.contains("\"streaming\":false"))
     }
 
     @Test
