@@ -8,6 +8,8 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager as Camera2Manager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.OutputConfiguration
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -30,7 +32,7 @@ class Camera2H264Pipeline(
     private val height: Int,
     private val fps: Int,
     private val bitrate: Int,
-    private val grayscale: Boolean = false,
+    private val grayscaleModeRequested: String = "off",
     private val aeFpsRange: Range<Int>,
     private val onOutputNal: (ByteArray, Boolean) -> Unit,
     private val onBytesEncoded: ((Int) -> Unit)? = null,
@@ -47,7 +49,17 @@ class Camera2H264Pipeline(
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
     private var requestBuilder: CaptureRequest.Builder? = null
+    private var glGray: GlGrayRenderer? = null
+    private var glThread: HandlerThread? = null
+    private var cameraTargetSurface: Surface? = null
+    @Volatile var monoEffectSupported: Boolean? = null
+        private set
+    @Volatile var grayscaleMode: String = grayscaleModeRequested
+        private set
     @Volatile private var spsPpsData: ByteArray? = null
+    @Volatile var locksApplied: Boolean = false
+        private set
+    private var framesSinceUnlock = 0
 
     private fun surfaceCapableEncoders(): List<String> {
         return try {
@@ -99,7 +111,6 @@ class Camera2H264Pipeline(
         for (name in candidates) {
             try {
                 val codec = MediaCodec.createByCodecName(name)
-                val inputSurface = codec.createInputSurface()
                 val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                     setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                     setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
@@ -151,6 +162,7 @@ class Camera2H264Pipeline(
                     }
                 })
                 codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                val inputSurface = codec.createInputSurface()
                 codec.start()
                 encoder = codec
                 surface = inputSurface
@@ -171,6 +183,35 @@ class Camera2H264Pipeline(
             codec = activeCodec
             inputSurface = activeSurface
             running.set(true)
+            try {
+                val chars = manager.getCameraCharacteristics(logicalId)
+                val effects = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_EFFECTS)
+                monoEffectSupported = effects?.contains(CaptureRequest.CONTROL_EFFECT_MODE_MONO)
+                if (grayscaleModeRequested != "off") {
+                    Log.w("Camera2H264Pipeline", "Mono supported=" + monoEffectSupported + " effects=" + effects?.toList() + " camera=" + logicalId + "; grayscale mode=" + grayscaleModeRequested)
+                }
+            } catch (e: Exception) {
+                Log.w("Camera2H264Pipeline", "availableEffects check failed", e)
+            }
+            var targetSurface = activeSurface
+            if (grayscaleModeRequested == "gl") {
+                val thread = HandlerThread("gl-gray").apply { start() }
+                glThread = thread
+                val glHandler = Handler(thread.looper)
+                val renderer = GlGrayRenderer(width, height, activeSurface, glHandler)
+                val latch = java.util.concurrent.CountDownLatch(1)
+                var ok = false
+                glHandler.post { ok = renderer.init(); latch.countDown() }
+                latch.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                if (!ok) {
+                    onError("GL grayscale init failed")
+                    return false
+                }
+                glGray = renderer
+                targetSurface = renderer.cameraSurface
+                grayscaleMode = "gl"
+            }
+            cameraTargetSurface = targetSurface
 
             manager.openCamera(logicalId, object : CameraDevice.StateCallback() {
                 override fun onOpened(device: CameraDevice) {
@@ -179,7 +220,7 @@ class Camera2H264Pipeline(
                         return
                     }
                     cameraDevice = device
-                    createCaptureSession(device, activeSurface, logicalId, physicalId)
+                    createCaptureSession(device, cameraTargetSurface ?: activeSurface, logicalId, physicalId)
                 }
 
                 override fun onDisconnected(device: CameraDevice) {
@@ -236,22 +277,69 @@ class Camera2H264Pipeline(
         }
     }
 
+    // Fixed scene, fixed camera: let auto exposure/focus/white
+    // balance settle, then lock them. Drift after settle is jitter
+    // injected into pose estimation. Relock after torch toggle.
+    private val captureCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            result: TotalCaptureResult,
+        ) {
+            if (locksApplied || !running.get()) return
+            framesSinceUnlock++
+            if (framesSinceUnlock < LOCK_AFTER_FRAMES) return
+            val ok = updateRequest {
+                set(CaptureRequest.CONTROL_AE_LOCK, true)
+                set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+                set(CaptureRequest.CONTROL_AWB_LOCK, true)
+            }
+            locksApplied = ok
+            Log.d(
+                "Camera2H264Pipeline",
+                "AE/AF/AWB lock applied=$ok iso=" +
+                    result.get(CaptureResult.SENSOR_SENSITIVITY) +
+                    " exposureNs=" + result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
+            )
+        }
+    }
+
+    private fun unlockForRelock() {
+        framesSinceUnlock = 0
+        locksApplied = false
+        updateRequest {
+            set(CaptureRequest.CONTROL_AE_LOCK, false)
+            set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+            set(CaptureRequest.CONTROL_AWB_LOCK, false)
+        }
+    }
+
     private fun startRepeating(
         device: CameraDevice,
         session: CameraCaptureSession,
     ) {
         try {
             val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
-                addTarget(inputSurface!!)
+                addTarget(cameraTargetSurface ?: inputSurface!!)
                 set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                 set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, aeFpsRange)
-                if (grayscale) {
+                set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                // Raw-ish edges for subpixel fitting: no HAL
+                // sharpening/denoise, no stabilisation warping.
+                set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_OFF)
+                set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF)
+                set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF)
+                set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+                if (grayscaleModeRequested == "mono") {
+                    // Camera2 mono effect: camera -> encoder directly.
+                    // Verified real gray on TCL, partial on Galaxy;
+                    // caller verifies spread, GL is the fallback.
                     set(CaptureRequest.CONTROL_EFFECT_MODE, CaptureRequest.CONTROL_EFFECT_MODE_MONO)
                 }
             }
             synchronized(lock) {
                 requestBuilder = builder
-                session.setRepeatingRequest(builder.build(), null, cameraHandler)
+                session.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
             }
             Log.d("Camera2H264Pipeline", "Camera2 input-surface repeating request started at ${width}x${height} @ ${fps}FPS")
         } catch (e: Exception) {
@@ -266,7 +354,7 @@ class Camera2H264Pipeline(
                 val builder = requestBuilder ?: return false
                 val session = captureSession ?: return false
                 builder.change()
-                session.setRepeatingRequest(builder.build(), null, cameraHandler)
+                session.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
                 true
             }
         } catch (e: Exception) {
@@ -276,9 +364,15 @@ class Camera2H264Pipeline(
     }
 
     fun setFlashlight(enabled: Boolean): Boolean {
-        return updateRequest {
+        unlockForRelock()
+        val ok = updateRequest {
+            // Torch needs AE on; FLASH_MODE_TORCH alone is silently
+            // ignored by some HALs (TCL) in TEMPLATE_RECORD.
+            set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
             set(CaptureRequest.FLASH_MODE, if (enabled) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF)
         }
+        Log.d("Camera2H264Pipeline", "setFlashlight() applied=")
+        return ok
     }
 
     fun setZoomRatio(ratio: Float): Boolean {
@@ -340,9 +434,16 @@ class Camera2H264Pipeline(
                 Log.w("Camera2H264Pipeline", "Error releasing encoder", e)
             }
             codec = null
+            try { val r = glGray; val t = glThread; if (r != null && t != null) Handler(t.looper).post { r.release(); t.quitSafely() } } catch (_: Exception) {}
+            glGray = null
+            cameraTargetSurface?.release()
+            cameraTargetSurface = null
             inputSurface?.release()
             inputSurface = null
         }
         handlerThread.quitSafely()
+    }
+    companion object {
+        private const val LOCK_AFTER_FRAMES = 45
     }
 }

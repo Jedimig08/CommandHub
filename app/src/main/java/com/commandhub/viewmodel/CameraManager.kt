@@ -54,6 +54,9 @@ data class CameraStats(
     val resolution: String? = null,
     val analyzedResolution: String? = null,
     val h264Pipeline: String = "camerax",
+    val grayscaleMode: String = "off",
+    val monoEffectSupported: Boolean? = null,
+    val locksApplied: Boolean = false,
     val targetFps: Int = 0,
     val selectedFpsRange: String? = null,
     val targetFpsApplied: Boolean = true,
@@ -404,6 +407,9 @@ class CameraManager(private val context: Context) {
             resolution = activeResolution?.toString(),
             analyzedResolution = activeAnalyzedResolution?.toString(),
             h264Pipeline = activeH264Pipeline,
+            grayscaleMode = camera2Pipeline?.grayscaleMode ?: "off",
+            monoEffectSupported = camera2Pipeline?.monoEffectSupported,
+            locksApplied = camera2Pipeline?.locksApplied ?: false,
             targetFps = activeFps,
             selectedFpsRange = selectedFpsRange,
             targetFpsApplied = targetFpsApplied,
@@ -1001,9 +1007,9 @@ class CameraManager(private val context: Context) {
         height: Int = 480,
         fps: Int = 30,
         bitrate: Int = 2_000_000,
-        grayscale: Boolean = false
+        grayscaleMode: String = "off"
     ): SharedFlow<ByteArray> {
-        val flowKey = "$cameraId:$width:$height:$fps:$bitrate:$grayscale"
+        val flowKey = "$cameraId:$width:$height:$fps:$bitrate:$grayscaleMode"
         val flow = h264Flows.computeIfAbsent(flowKey) {
             MutableSharedFlow(
                 replay = 0,
@@ -1014,9 +1020,9 @@ class CameraManager(private val context: Context) {
 
         mainHandler.post {
             lastLifecycleOwner?.let { owner ->
-                val config = "$cameraId:$width:$height:$fps:$bitrate:$grayscale"
+                val config = "$cameraId:$width:$height:$fps:$bitrate:$grayscaleMode"
                 if (activeH264Config != config || boundCamera == null) {
-                    startH264Camera(owner, cameraId, width, height, fps, bitrate, flow, grayscale)
+                    startH264Camera(owner, cameraId, width, height, fps, bitrate, flow, grayscaleMode)
                 }
             }
         }
@@ -1033,9 +1039,10 @@ class CameraManager(private val context: Context) {
         fps: Int,
         bitrate: Int,
         flow: MutableSharedFlow<ByteArray>,
-        grayscale: Boolean = false
+        grayscaleMode: String = "off",
+        forceCameraX: Boolean = false
     ) {
-        val config = "$cameraId:$width:$height:$fps:$bitrate:$grayscale"
+        val config = "$cameraId:$width:$height:$fps:$bitrate:$grayscaleMode"
         if (activeH264Config == config && (boundCamera != null || camera2Pipeline != null)) return
 
         camera2Pipeline?.stop()
@@ -1050,6 +1057,12 @@ class CameraManager(private val context: Context) {
         activeCameraId = cameraId
         activeResolution = Resolution(width, height)
         activeFps = fps
+        // Keep shared active state truthful: without this, a later
+        // raw/MJPEG request at same res/fps thinks it is already
+        // active and never switches (zero frames).
+        activeGrayscale = grayscaleMode != "off"
+        activeRawGray = false
+        activeQuality = 50
         activeH264Config = config
         activeAnalyzedResolution = null
         lastFrameTimeMs = 0L
@@ -1059,7 +1072,7 @@ class CameraManager(private val context: Context) {
         }
         val caps = getCameraCapabilities(cameraId)
         val aeRange = selectAeFpsRange(getAvailableFpsRanges(cameraId), fps)
-        if (caps != null && aeRange != null && supportsCamera2SurfacePath(caps, width, height, fps)) {
+        if (caps != null && aeRange != null && !forceCameraX) {
             val pipeline = Camera2H264Pipeline(
                 context,
                 cameraId,
@@ -1067,7 +1080,7 @@ class CameraManager(private val context: Context) {
                 height,
                 fps,
                 bitrate,
-                grayscale,
+                grayscaleMode,
                 Range(aeRange.lower, aeRange.upper),
                 onOutputNal = emitNal,
                 onBytesEncoded = { bytesSent -> recordFrameProcessed(bytesSent) },
@@ -1165,7 +1178,7 @@ class CameraManager(private val context: Context) {
         camera2Pipeline = null
         activeH264Pipeline = "camerax"
         activeH264Config = null
-        startH264Camera(lifecycleOwner, cameraId, width, height, fps, bitrate, flow)
+        startH264Camera(lifecycleOwner, cameraId, width, height, fps, bitrate, flow, grayscaleMode = failedConfig.substringAfterLast(":"), forceCameraX = true)
     }
 
     private fun processH264Image(

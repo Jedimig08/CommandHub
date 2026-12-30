@@ -216,8 +216,12 @@ fun Route.configureCameraRoutes(
             return@webSocket
         }
 
-        val grayscaleParam = call.request.queryParameters["grayscale"]?.toBooleanStrictOrNull() ?: false
-        val flow = cameraManager.getH264Flow(cameraId, width, height, fpsParam, bitrateParam, grayscaleParam)
+        val grayscaleMode = when (call.request.queryParameters["grayscale"]?.lowercase()) {
+            "true", "mono" -> "mono"
+            "gl" -> "gl"
+            else -> "off"
+        }
+        val flow = cameraManager.getH264Flow(cameraId, width, height, fpsParam, bitrateParam, grayscaleMode)
 
         try {
             cameraManager.getH264SpsPps()?.let {
