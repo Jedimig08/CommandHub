@@ -8,10 +8,15 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import com.commandhub.R
 import com.commandhub.data.CommandHubContainer
 
-class CommandHubService : Service() {
+class CommandHubService : Service(), LifecycleOwner {
+    private val lifecycleRegistry = LifecycleRegistry(this)
+    override val lifecycle: Lifecycle get() = lifecycleRegistry
     private var container: CommandHubContainer? = null
 
     companion object {
@@ -40,8 +45,11 @@ class CommandHubService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
 
+        lifecycleRegistry.currentState = Lifecycle.State.RESUMED
         val activeContainer = CommandHubContainer.getInstance(application)
         container = activeContainer
+        // Camera must survive LMKD restart without activity: service is owner.
+        activeContainer.cameraManager.setLifecycleOwner(this)
         activeContainer.server.start()
         activeContainer.uartManager.connect()
     }
@@ -54,6 +62,7 @@ class CommandHubService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
         super.onDestroy()
         container?.let { activeContainer ->
             activeContainer.server.stop()
