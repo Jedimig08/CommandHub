@@ -19,6 +19,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Log
 import android.util.Range
 import android.view.Surface
@@ -34,7 +35,7 @@ class Camera2H264Pipeline(
     private val bitrate: Int,
     private val grayscaleModeRequested: String = "off",
     private val aeFpsRange: Range<Int>,
-    private val onOutputNal: (ByteArray, Boolean) -> Unit,
+    private val onOutputNal: (ByteArray, Boolean, Long) -> Unit,
     private val onBytesEncoded: ((Int) -> Unit)? = null,
     private val onError: (String) -> Unit,
 ) {
@@ -60,6 +61,15 @@ class Camera2H264Pipeline(
         private set
     @Volatile private var spsPpsData: ByteArray? = null
     @Volatile var locksApplied: Boolean = false
+        private set
+    // Frame-age clock identification: last encoded frame's
+    // presentationTimeUs beside this phone's known clocks, sampled
+    // together at encoder dequeue.
+    @Volatile var lastPresentationTimeUs: Long = 0L
+        private set
+    @Volatile var lastElapsedRealtimeNs: Long = 0L
+        private set
+    @Volatile var lastUptimeMs: Long = 0L
         private set
     private var framesSinceUnlock = 0
     @Volatile var flashlightEnabled: Boolean = false
@@ -144,10 +154,13 @@ class Camera2H264Pipeline(
                                 val isKeyFrame = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
                                 if (isConfig) {
                                     spsPpsData = data
-                                    onOutputNal(data, true)
+                                    onOutputNal(data, true, 0L)
                                 } else {
+                                    lastPresentationTimeUs = info.presentationTimeUs
+                                    lastElapsedRealtimeNs = SystemClock.elapsedRealtimeNanos()
+                                    lastUptimeMs = SystemClock.uptimeMillis()
                                     onBytesEncoded?.invoke(data.size)
-                                    onOutputNal(data, isKeyFrame)
+                                    onOutputNal(data, false, info.presentationTimeUs)
                                 }
                             }
                         } catch (e: Exception) {

@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.serialization.Serializable
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Arrays
 import kotlin.math.abs
 import java.util.concurrent.ConcurrentHashMap
@@ -91,6 +92,10 @@ data class CameraStats(
     val grayscaleModeRequested: String = "off",
     val torchRequested: Boolean = false,
     val torchApplied: Boolean? = null,
+    // Frame-age clock identification (Camera2 pipeline; 0 = none yet).
+    val lastPresentationTimeUs: Long = 0L,
+    val lastElapsedRealtimeNs: Long = 0L,
+    val lastUptimeMs: Long = 0L,
 )
 
 @Serializable
@@ -467,6 +472,9 @@ class CameraManager(private val context: Context) {
             grayscaleModeRequested = grayscaleModeRequested,
             torchRequested = isFlashlightOn,
             torchApplied = camera2Pipeline?.torchApplied,
+            lastPresentationTimeUs = camera2Pipeline?.lastPresentationTimeUs ?: 0L,
+            lastElapsedRealtimeNs = camera2Pipeline?.lastElapsedRealtimeNs ?: 0L,
+            lastUptimeMs = camera2Pipeline?.lastUptimeMs ?: 0L,
         )
     }
 
@@ -1110,8 +1118,32 @@ class CameraManager(private val context: Context) {
         activeAnalyzedResolution = null
         lastFrameTimeMs = 0L
 
-        val emitNal: (ByteArray, Boolean) -> Unit = { bytes, _ ->
-            if (!flow.tryEmit(bytes)) recordQueueDrop()
+        // Frame-age header, prepended to every flow message; routes
+        // strip it unless the client asked ?timestamps=1. 32 bytes:
+        // magic VGTS, version, flags (bit0 config), reserved, seq,
+        // capture elapsedRealtime ns, dequeue elapsedRealtime ns.
+        // presentationTimeUs clock is mode-dependent on Galaxy (GL:
+        // elapsedRealtime, colour/mono/CameraX: monotonic), so
+        // normalise to elapsedRealtime here, one clock on the wire.
+        val emitSeq = AtomicLong(0)
+        val emitNal: (ByteArray, Boolean, Long) -> Unit = { bytes, isConfig, ptsUs ->
+            val dequeueNs = SystemClock.elapsedRealtimeNanos()
+            val captureNs = when {
+                isConfig || ptsUs <= 0L -> 0L
+                grayscaleMode == "gl" -> ptsUs * 1000L
+                else -> ptsUs * 1000L +
+                    (dequeueNs - SystemClock.uptimeMillis() * 1_000_000L)
+            }
+            val header = ByteBuffer.allocate(32).order(ByteOrder.BIG_ENDIAN).apply {
+                put("VGTS".toByteArray(Charsets.US_ASCII))
+                put(1.toByte())
+                put(if (isConfig) 1.toByte() else 0.toByte())
+                putShort(0)
+                putLong(emitSeq.getAndIncrement())
+                putLong(captureNs)
+                putLong(dequeueNs)
+            }.array()
+            if (!flow.tryEmit(header + bytes)) recordQueueDrop()
         }
         val caps = getCameraCapabilities(cameraId)
         val aeRange = selectAeFpsRange(getAvailableFpsRanges(cameraId), fps)
@@ -1353,7 +1385,7 @@ class HardwareH264Encoder(
     private val height: Int,
     private val fps: Int = 30,
     private val bitrate: Int = 2_000_000,
-    private val onOutputNal: (ByteArray, Boolean) -> Unit,
+    private val onOutputNal: (ByteArray, Boolean, Long) -> Unit,
     private val onBytesEncoded: ((Int) -> Unit)? = null,
     private val onCopyTiming: ((Long) -> Unit)? = null,
 ) {
@@ -1555,11 +1587,11 @@ class HardwareH264Encoder(
                                 val isKeyFrame = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
                                 if (isConfig) {
                                     spsPpsData = data
-                                    onOutputNal(data, true)
+                                    onOutputNal(data, true, 0L)
                                 } else {
                                     framesInFlight.updateAndGet { (it - 1).coerceAtLeast(0) }
                                     onBytesEncoded?.invoke(data.size)
-                                    onOutputNal(data, isKeyFrame)
+                                    onOutputNal(data, false, info.presentationTimeUs)
                                 }
                             }
                             codec.releaseOutputBuffer(index, false)

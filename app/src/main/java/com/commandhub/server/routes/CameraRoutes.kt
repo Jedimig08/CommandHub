@@ -233,6 +233,7 @@ fun Route.configureCameraRoutes(
             else -> "off"
         }
         val flow = cameraManager.getH264Flow(cameraId, width, height, fpsParam, bitrateParam, grayscaleMode)
+        val wantTimestamps = call.request.queryParameters["timestamps"] == "1"
 
         try {
             cameraManager.getH264SpsPps()?.let {
@@ -249,7 +250,10 @@ fun Route.configureCameraRoutes(
                 },
             ) { nalBytes ->
                 cameraManager.touchViewer(viewerId)
-                withTimeout(5000L) { send(Frame.Binary(fin = true, data = nalBytes)) }
+                val out = if (!wantTimestamps && nalBytes.size > 32 &&
+                    nalBytes.copyOfRange(0, 4).contentEquals("VGTS".toByteArray(Charsets.US_ASCII))
+                ) nalBytes.copyOfRange(32, nalBytes.size) else nalBytes
+                withTimeout(5000L) { send(Frame.Binary(fin = true, data = out)) }
             }
         } catch (_: Exception) {
             // Disconnected
