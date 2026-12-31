@@ -244,7 +244,7 @@ fun Route.configureCameraRoutes(
             cameraManager.requestH264Keyframe()
 
             flow.collectIntoBoundedQueue(
-                capacity = 32,
+                capacity = 4,
                 onOverflow = {
                     close(CloseReason(CloseReason.Codes.GOING_AWAY, "Viewer cannot keep up"))
                 },

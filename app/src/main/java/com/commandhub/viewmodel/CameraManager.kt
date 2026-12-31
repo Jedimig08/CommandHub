@@ -1054,10 +1054,14 @@ class CameraManager(private val context: Context) {
     ): SharedFlow<ByteArray> {
         val flowKey = "$cameraId:$width:$height:$fps:$bitrate:$grayscaleMode"
         val flow = h264Flows.computeIfAbsent(flowKey) {
+            // Small drop-oldest buffer: a 32-frame suspend buffer
+            // plus the route queue held ~3 s of stale frames on TCL
+            // (frame-age header measured it). Live frames are
+            // worthless old; drop and resync at next keyframe (1 s).
             MutableSharedFlow(
                 replay = 0,
-                extraBufferCapacity = 32,
-                onBufferOverflow = BufferOverflow.SUSPEND,
+                extraBufferCapacity = 2,
+                onBufferOverflow = BufferOverflow.DROP_OLDEST,
             )
         }
 
