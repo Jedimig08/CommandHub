@@ -158,18 +158,24 @@ data class CameraCapabilities(
 
 internal fun selectAeFpsRange(available: Collection<FpsRange>, fps: Int): FpsRange? {
     if (available.isEmpty()) return null
+    // Exact range first, then range capped at fps, then narrowest
+    // containing range. A containing range like 7-30 does NOT cap
+    // at 20 by itself: pipeline adds SENSOR_FRAME_DURATION then.
     return available.minWithOrNull(
         compareBy<FpsRange> { range ->
-            if (fps >= range.lower && fps <= range.upper) 0 else 1
-        }.thenBy { range ->
-            if (fps >= range.lower && fps <= range.upper) {
-                range.upper - range.lower
-            } else {
-                minOf(abs(range.lower - fps), abs(range.upper - fps))
+            when {
+                range.lower == fps && range.upper == fps -> 0
+                range.upper == fps && fps >= range.lower -> 1
+                fps >= range.lower && fps <= range.upper -> 2
+                else -> 3
             }
-        }
+        }.thenBy { minOf(abs(it.lower - fps), abs(it.upper - fps)) }
+            .thenBy { it.upper - it.lower }
     )
 }
+
+internal fun needsFrameDurationCap(range: FpsRange?, fps: Int): Boolean =
+    range != null && range.upper > fps
 
 internal fun supportsCamera2SurfacePath(
     capabilities: CameraCapabilities,

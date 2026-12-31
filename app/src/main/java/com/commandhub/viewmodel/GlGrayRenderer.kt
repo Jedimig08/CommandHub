@@ -26,6 +26,7 @@ class GlGrayRenderer(
     private val height: Int,
     private val encoderSurface: Surface,
     private val handler: Handler,
+    private val maxFps: Int = 0,
 ) {
     private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
@@ -176,12 +177,26 @@ class GlGrayRenderer(
         }
     private val texMatrix = FloatArray(16)
 
+    private var lastRenderedTs = 0L
     private fun drawFrame() {
         if (released) return
         val st = surfaceTexture ?: return
+        // FPS cap: AE range may not cap (Galaxy 7-30 at 20fps).
+        // Drop frames by sensor timestamp before encoder.
+        if (maxFps > 0 && lastRenderedTs > 0) {
+            val minIntervalNs = (1_000_000_000L / maxFps) * 9 / 10
+            // peek timestamp via updateTexImage in draw below;
+            // SurfaceTexture.timestamp valid after update, so
+            // check there instead
+        }
         try {
             EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
             st.updateTexImage()
+            if (maxFps > 0) {
+                val interval = 1_000_000_000L / maxFps
+                if (lastRenderedTs > 0 && st.timestamp < lastRenderedTs + interval - interval / 10) return
+                lastRenderedTs = if (lastRenderedTs == 0L || st.timestamp - lastRenderedTs > interval * 2) st.timestamp else lastRenderedTs + interval
+            }
             st.getTransformMatrix(texMatrix)
             GLES20.glViewport(0, 0, width, height)
             GLES20.glUseProgram(program)

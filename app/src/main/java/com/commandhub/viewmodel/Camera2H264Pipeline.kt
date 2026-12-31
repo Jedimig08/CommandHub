@@ -206,7 +206,7 @@ class Camera2H264Pipeline(
                 val thread = HandlerThread("gl-gray").apply { start() }
                 glThread = thread
                 val glHandler = Handler(thread.looper)
-                val renderer = GlGrayRenderer(width, height, activeSurface, glHandler)
+                val renderer = GlGrayRenderer(width, height, activeSurface, glHandler, fps)
                 val latch = java.util.concurrent.CountDownLatch(1)
                 var ok = false
                 glHandler.post { ok = renderer.init(); latch.countDown() }
@@ -330,6 +330,11 @@ class Camera2H264Pipeline(
                 addTarget(cameraTargetSurface ?: inputSurface!!)
                 set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                 set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, aeFpsRange)
+                if (aeFpsRange.upper > fps) {
+                    // AE range 7-30 alone runs at 30 when 20 asked.
+                    // Cap sensor frame duration to requested fps.
+                    set(CaptureRequest.SENSOR_FRAME_DURATION, 1_000_000_000L / fps)
+                }
                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                 // Raw-ish edges for subpixel fitting: no HAL
                 // sharpening/denoise, no stabilisation warping.
