@@ -256,7 +256,7 @@ which resolutions/rates a device can actually sustain instead of assuming them.
 Remote camera control endpoint. Accepts query parameters:
 - `zoom`: float (e.g. `1.5`)
 - `exposure`: int (e.g. `1`)
-- `torch`: boolean (`true`/`false`)
+- `torch`: boolean (`true`/`false`) — query parameter, NOT JSON body. Example: `POST /api/camera/control?torch=true`
 
 **Response:** `200 application/json` — [`CameraControlResponse`](#cameracontrolresponse).
 
