@@ -495,10 +495,12 @@ class CameraManager(private val context: Context) {
 
     fun setFlashlight(enabled: Boolean) {
         isFlashlightOn = enabled
-        camera2Pipeline?.let {
-            it.setFlashlight(enabled)
-            return
-        }
+        camera2Pipeline?.setFlashlight(enabled)
+        if (enabled && camera2Pipeline != null) return
+        // Off must also clear system torch mode: torch may have been
+        // turned on via setTorchMode before the pipeline existed, and
+        // FLASH_MODE_OFF in the repeating request does not clear that
+        // (Galaxy 2027-01-01: stats torchEnabled=false, light still on).
         try {
             boundCamera?.cameraControl?.enableTorch(enabled)
         } catch (e: Exception) {
