@@ -34,6 +34,8 @@ class Camera2H264Pipeline(
     private val fps: Int,
     private val bitrate: Int,
     private val grayscaleModeRequested: String = "off",
+    private val manualExposureMs: Double = 0.0,
+    private val manualIso: Int = 0,
     private val aeFpsRange: Range<Int>,
     private val onOutputNal: (ByteArray, Boolean, Long) -> Unit,
     private val onBytesEncoded: ((Int) -> Unit)? = null,
@@ -361,7 +363,14 @@ class Camera2H264Pipeline(
                 // Torch stored before the session existed (or toggled
                 // while it was configuring) is applied here, in the
                 // first repeating request, not lost to a null builder.
-                set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                if (manualExposureMs > 0 && manualIso > 0) {
+                    set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+                    set(CaptureRequest.SENSOR_EXPOSURE_TIME, (manualExposureMs * 1_000_000).toLong())
+                    set(CaptureRequest.SENSOR_SENSITIVITY, manualIso)
+                    set(CaptureRequest.SENSOR_FRAME_DURATION, 1_000_000_000L / fps)
+                } else {
+                    set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                }
                 set(
                     CaptureRequest.FLASH_MODE,
                     if (flashlightEnabled) CaptureRequest.FLASH_MODE_TORCH
@@ -415,7 +424,7 @@ class Camera2H264Pipeline(
         val ok = updateRequest {
             // Torch needs AE on; FLASH_MODE_TORCH alone is silently
             // ignored by some HALs (TCL) in TEMPLATE_RECORD.
-            set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+            if (manualExposureMs <= 0) set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
             set(CaptureRequest.FLASH_MODE, if (enabled) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF)
         }
         if (ok) torchApplied = enabled

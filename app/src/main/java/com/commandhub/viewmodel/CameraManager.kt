@@ -157,6 +157,11 @@ data class CameraCapabilities(
     val yuvOutputSizes: List<YuvOutputSize> = emptyList(),
     val aeAvailableFpsRanges: List<FpsRange> = emptyList(),
     val h264Encoders: List<H264EncoderCapabilities> = emptyList(),
+    val highSpeedVideoSizes: List<String> = emptyList(),
+    val availableCapabilities: List<Int> = emptyList(),
+    val sensorExposureRangeNs: String? = null,
+    val sensorSensitivityRange: String? = null,
+    val streamUseCases: List<Long> = emptyList(),
     val activePipeline: String = "idle",
     val analyzedResolution: String? = null,
 )
@@ -827,6 +832,13 @@ class CameraManager(private val context: Context) {
             yuvOutputSizes = yuvOutputSizes,
             aeAvailableFpsRanges = aeAvailableFpsRanges,
             h264Encoders = probeH264Encoders(yuvSizes),
+            highSpeedVideoSizes = map?.highSpeedVideoSizes?.map { size ->
+                size.toString() + " fps=" + map.getHighSpeedVideoFpsRangesFor(size).joinToString(",")
+            }.orEmpty(),
+            availableCapabilities = characteristics[CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES]?.toList().orEmpty(),
+            sensorExposureRangeNs = characteristics[CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE]?.toString(),
+            sensorSensitivityRange = characteristics[CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE]?.toString(),
+            streamUseCases = if (android.os.Build.VERSION.SDK_INT >= 33) characteristics[CameraCharacteristics.SCALER_AVAILABLE_STREAM_USE_CASES]?.toList().orEmpty() else emptyList(),
             activePipeline = pipeline,
             analyzedResolution = activeAnalyzedResolution?.toString(),
         )
@@ -1044,15 +1056,25 @@ class CameraManager(private val context: Context) {
         camera2Pipeline?.requestKeyframe() ?: h264Encoder?.requestKeyframe()
     }
 
+    // One builder for flow key AND active config: when they drifted
+    // (manual exposure in flow key only), switching exposure created
+    // a new flow nobody fed and the client hung with viewer stuck.
+    private fun h264ConfigKey(
+        cameraId: String, width: Int, height: Int, fps: Int, bitrate: Int,
+        grayscaleMode: String, manualExposureMs: Double, manualIso: Int,
+    ) = "$cameraId:$width:$height:$fps:$bitrate:$grayscaleMode:$manualExposureMs:$manualIso"
+
     fun getH264Flow(
         cameraId: String,
         width: Int = 640,
         height: Int = 480,
         fps: Int = 30,
         bitrate: Int = 2_000_000,
-        grayscaleMode: String = "off"
+        grayscaleMode: String = "off",
+        manualExposureMs: Double = 0.0,
+        manualIso: Int = 0
     ): SharedFlow<ByteArray> {
-        val flowKey = "$cameraId:$width:$height:$fps:$bitrate:$grayscaleMode"
+        val flowKey = h264ConfigKey(cameraId, width, height, fps, bitrate, grayscaleMode, manualExposureMs, manualIso)
         val flow = h264Flows.computeIfAbsent(flowKey) {
             // Small drop-oldest buffer: a 32-frame suspend buffer
             // plus the route queue held ~3 s of stale frames on TCL
@@ -1075,9 +1097,9 @@ class CameraManager(private val context: Context) {
                 Log.w("CameraManager", lastError!!)
             }
             owner?.let { owner ->
-                val config = "$cameraId:$width:$height:$fps:$bitrate:$grayscaleMode"
+                val config = h264ConfigKey(cameraId, width, height, fps, bitrate, grayscaleMode, manualExposureMs, manualIso)
                 if (activeH264Config != config || boundCamera == null) {
-                    startH264Camera(owner, cameraId, width, height, fps, bitrate, flow, grayscaleMode)
+                    startH264Camera(owner, cameraId, width, height, fps, bitrate, flow, grayscaleMode, manualExposureMs = manualExposureMs, manualIso = manualIso)
                 }
             }
         }
@@ -1095,9 +1117,11 @@ class CameraManager(private val context: Context) {
         bitrate: Int,
         flow: MutableSharedFlow<ByteArray>,
         grayscaleMode: String = "off",
-        forceCameraX: Boolean = false
+        forceCameraX: Boolean = false,
+        manualExposureMs: Double = 0.0,
+        manualIso: Int = 0
     ) {
-        val config = "$cameraId:$width:$height:$fps:$bitrate:$grayscaleMode"
+        val config = h264ConfigKey(cameraId, width, height, fps, bitrate, grayscaleMode, manualExposureMs, manualIso)
         if (activeH264Config == config && (boundCamera != null || camera2Pipeline != null)) return
 
         camera2Pipeline?.stop()
@@ -1134,7 +1158,7 @@ class CameraManager(private val context: Context) {
             val dequeueNs = SystemClock.elapsedRealtimeNanos()
             val captureNs = when {
                 isConfig || ptsUs <= 0L -> 0L
-                grayscaleMode == "gl" -> ptsUs * 1000L
+                grayscaleMode == "gl" || ptsUs > SystemClock.uptimeMillis() * 1000L + 10_000_000L -> ptsUs * 1000L // GL/CameraX pts already elapsedRealtime (>> monotonic when sleep offset exists)
                 else -> ptsUs * 1000L +
                     (dequeueNs - SystemClock.uptimeMillis() * 1_000_000L)
             }
@@ -1160,12 +1184,14 @@ class CameraManager(private val context: Context) {
                 fps,
                 bitrate,
                 grayscaleMode,
+                manualExposureMs,
+                manualIso,
                 Range(aeRange.lower, aeRange.upper),
                 onOutputNal = emitNal,
                 onBytesEncoded = { bytesSent -> recordFrameProcessed(bytesSent) },
                 onError = { reason ->
                     mainHandler.post {
-                        fallbackToCameraX(lifecycleOwner, config, cameraId, width, height, fps, bitrate, flow, reason)
+                        fallbackToCameraX(lifecycleOwner, config, cameraId, width, height, fps, bitrate, flow, grayscaleMode, manualExposureMs, manualIso, reason)
                     }
                 },
             )
@@ -1187,6 +1213,7 @@ class CameraManager(private val context: Context) {
                     ) {
                         fallbackToCameraX(
                             lifecycleOwner, config, cameraId, width, height, fps, bitrate, flow,
+                            grayscaleMode, manualExposureMs, manualIso,
                             "no encoded frames within 3s",
                         )
                     }
@@ -1253,6 +1280,9 @@ class CameraManager(private val context: Context) {
         fps: Int,
         bitrate: Int,
         flow: MutableSharedFlow<ByteArray>,
+        grayscaleMode: String,
+        manualExposureMs: Double,
+        manualIso: Int,
         reason: String,
     ) {
         if (activeH264Config != failedConfig || activeH264Pipeline != "camera2-surface") return
@@ -1262,7 +1292,7 @@ class CameraManager(private val context: Context) {
         camera2Pipeline = null
         activeH264Pipeline = "camerax"
         activeH264Config = null
-        startH264Camera(lifecycleOwner, cameraId, width, height, fps, bitrate, flow, grayscaleMode = failedConfig.substringAfterLast(":"), forceCameraX = true)
+        startH264Camera(lifecycleOwner, cameraId, width, height, fps, bitrate, flow, grayscaleMode = grayscaleMode, forceCameraX = true, manualExposureMs = manualExposureMs, manualIso = manualIso)
     }
 
     private fun processH264Image(
@@ -1286,7 +1316,7 @@ class CameraManager(private val context: Context) {
             }
 
             activeAnalyzedResolution = Resolution(imageProxy.width, imageProxy.height)
-            val ptsUs = System.nanoTime() / 1000L
+            val ptsUs = imageProxy.imageInfo.timestamp / 1000L // sensor elapsedRealtime ns; nanoTime here hid sensor->analyzer age
             val result = encoder.encodeImage(imageProxy, ptsUs)
             imageProxy.close()
 
