@@ -96,6 +96,11 @@ data class CameraStats(
     val lastPresentationTimeUs: Long = 0L,
     val lastElapsedRealtimeNs: Long = 0L,
     val lastUptimeMs: Long = 0L,
+    // Manual exposure requested vs actually applied (CameraX
+    // fallback ignores it; applied=false there, never silent).
+    val manualExposureMsRequested: Double = 0.0,
+    val manualIsoRequested: Int = 0,
+    val manualExposureApplied: Boolean = false,
 )
 
 @Serializable
@@ -243,6 +248,8 @@ class CameraManager(private val context: Context) {
     @Volatile private var lastError: String? = null
     @Volatile private var lastEncodedFrameAtMs: Long = 0L
     @Volatile private var grayscaleModeRequested: String = "off"
+    @Volatile private var manualExposureMsRequested: Double = 0.0
+    @Volatile private var manualIsoRequested: Int = 0
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var activeCameraId: String? = null
     @Volatile private var activeResolution: Resolution? = null
@@ -480,6 +487,9 @@ class CameraManager(private val context: Context) {
             lastPresentationTimeUs = camera2Pipeline?.lastPresentationTimeUs ?: 0L,
             lastElapsedRealtimeNs = camera2Pipeline?.lastElapsedRealtimeNs ?: 0L,
             lastUptimeMs = camera2Pipeline?.lastUptimeMs ?: 0L,
+            manualExposureMsRequested = manualExposureMsRequested,
+            manualIsoRequested = manualIsoRequested,
+            manualExposureApplied = camera2Pipeline?.manualExposureApplied ?: false,
         )
     }
 
@@ -1088,6 +1098,8 @@ class CameraManager(private val context: Context) {
         }
 
         grayscaleModeRequested = grayscaleMode
+        manualExposureMsRequested = manualExposureMs
+        manualIsoRequested = manualIso
         mainHandler.post {
             val owner = lastLifecycleOwner
             if (owner == null) {
@@ -1286,7 +1298,9 @@ class CameraManager(private val context: Context) {
         reason: String,
     ) {
         if (activeH264Config != failedConfig || activeH264Pipeline != "camera2-surface") return
-        lastError = "Camera2 path failed ($reason); fell back to CameraX"
+        lastError = "Camera2 path failed ($reason); fell back to CameraX" +
+            if (manualExposureMs > 0 && manualIso > 0)
+                "; manual exposure ${manualExposureMs}ms/ISO$manualIso NOT applied (CameraX ignores it)" else ""
         Log.w("CameraManager", "Camera2 input-surface path failed ($reason); falling back to CameraX")
         camera2Pipeline?.stop()
         camera2Pipeline = null

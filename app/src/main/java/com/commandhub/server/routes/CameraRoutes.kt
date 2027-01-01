@@ -232,8 +232,8 @@ fun Route.configureCameraRoutes(
             "gl" -> "gl"
             else -> "off"
         }
-        val manualExposureMs = call.request.queryParameters["exposureMs"]?.toDoubleOrNull() ?: 0.0
-        val manualIso = call.request.queryParameters["iso"]?.toIntOrNull() ?: 0
+        val manualExposureMs = (call.request.queryParameters["exposureMs"]?.toDoubleOrNull() ?: 0.0).coerceIn(0.0, 100.0)
+        val manualIso = (call.request.queryParameters["iso"]?.toIntOrNull() ?: 0).coerceIn(0, 12800)
         val flow = cameraManager.getH264Flow(cameraId, width, height, fpsParam, bitrateParam, grayscaleMode, manualExposureMs, manualIso)
         val wantTimestamps = call.request.queryParameters["timestamps"] == "1"
 

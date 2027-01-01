@@ -64,6 +64,10 @@ class Camera2H264Pipeline(
     @Volatile private var spsPpsData: ByteArray? = null
     @Volatile var locksApplied: Boolean = false
         private set
+    // Truthful: true only once a repeating request carrying manual
+    // exposure/ISO is built; CameraX fallback never sets it.
+    @Volatile var manualExposureApplied: Boolean = false
+        private set
     // Frame-age clock identification: last encoded frame's
     // presentationTimeUs beside this phone's known clocks, sampled
     // together at encoder dequeue.
@@ -368,6 +372,7 @@ class Camera2H264Pipeline(
                     set(CaptureRequest.SENSOR_EXPOSURE_TIME, (manualExposureMs * 1_000_000).toLong())
                     set(CaptureRequest.SENSOR_SENSITIVITY, manualIso)
                     set(CaptureRequest.SENSOR_FRAME_DURATION, 1_000_000_000L / fps)
+                    manualExposureApplied = true
                 } else {
                     set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
                 }
